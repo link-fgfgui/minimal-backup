@@ -23,7 +23,7 @@ public final class BackupCommand {
             return;
         }
         dispatcher.register(Commands.literal("backup")
-                .requires(source -> source.hasPermission(2))
+                .requires(PermissionsCompat::canManage)
                 .then(Commands.literal("create")
                         .executes(context -> create(context.getSource(), ""))
                         .then(Commands.argument("name", StringArgumentType.greedyString())
@@ -112,7 +112,9 @@ public final class BackupCommand {
     }
 
     private static int run(CommandSourceStack source, BackupRequest request) {
-        return send(source, BackupService.handle(source.getServer(), request));
+        String actorKey = source.getEntity() instanceof ServerPlayer player
+                ? player.getUUID().toString() : source.getTextName();
+        return send(source, BackupService.handle(source.getServer(), request, actorKey));
     }
 
     private static int send(CommandSourceStack source, BackupResponse response) {
@@ -135,7 +137,8 @@ public final class BackupCommand {
             runtime.refreshConfig();
             source.sendSuccess(() -> Component.literal("Reloaded server config: enabled="
                     + ConfigHolder.values().bool("backup.enabled")
-                    + " captureOnRead=" + ConfigHolder.values().bool("backup.captureOnRead")), false);
+                    + " captureOnRead=" + ConfigHolder.values().bool("backup.captureOnRead")
+                    + " restartMode=" + ConfigHolder.values().restartMode()), false);
             return 1;
         } catch (IOException | RuntimeException e) {
             source.sendFailure(Component.literal("Reload failed: " + e.getMessage()));

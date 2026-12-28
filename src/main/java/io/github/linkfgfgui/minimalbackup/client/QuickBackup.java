@@ -1,6 +1,7 @@
 package io.github.linkfgfgui.minimalbackup.client;
 
 import io.github.linkfgfgui.minimalbackup.server.BackupService;
+import io.github.linkfgfgui.minimalbackup.server.PermissionsCompat;
 import io.github.linkfgfgui.minimalbackup.server.UiBridge;
 import io.github.linkfgfgui.minimalbackup.ui.BackupRequest;
 import io.github.linkfgfgui.minimalbackup.ui.BackupResponse;
@@ -18,12 +19,12 @@ public final class QuickBackup {
     /** Called from the client tick loop when the unbound-by-default key is pressed. */
     public static void create() {
         Minecraft client = Minecraft.getInstance();
-        if (client.player == null || client.screen != null) {
+        if (client.player == null || ClientScreens.current() != null) {
             return;
         }
-        if (!client.player.hasPermissions(BackupService.REQUIRED_PERMISSION)) {
-            client.player.displayClientMessage(
-                    Component.literal(BackupService.PERMISSION_MESSAGE), false);
+        if (!PermissionsCompat.canManage(client.player)) {
+            ChatCompat.send(client.player,
+                    Component.literal(BackupService.PERMISSION_MESSAGE));
             return;
         }
         pending = true;
@@ -39,7 +40,7 @@ public final class QuickBackup {
         pending = false;
         Minecraft client = Minecraft.getInstance();
         if (client.player != null) {
-            client.player.displayClientMessage(Component.literal(response.message()), false);
+            ChatCompat.send(client.player, Component.literal(response.message()));
         }
     }
 

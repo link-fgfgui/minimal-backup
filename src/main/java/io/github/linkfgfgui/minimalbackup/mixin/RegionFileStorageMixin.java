@@ -1,6 +1,7 @@
 package io.github.linkfgfgui.minimalbackup.mixin;
 
 import io.github.linkfgfgui.minimalbackup.server.BackupHooks;
+import io.github.linkfgfgui.minimalbackup.server.ChunkPosCompat;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.function.Supplier;
@@ -39,11 +40,11 @@ public abstract class RegionFileStorageMixin {
                 throw new IllegalStateException(e);
             }
         });
-        BackupHooks.onChunkWrite(folder, chunkPos.x, chunkPos.z, tag, oldReader);
+        BackupHooks.onChunkWrite(folder, ChunkPosCompat.x(chunkPos), ChunkPosCompat.z(chunkPos), tag, oldReader);
     }
 
     @Inject(method = "read", at = @At("RETURN"))
     private void minimalbackup$captureRead(ChunkPos chunkPos, CallbackInfoReturnable<CompoundTag> cir) {
-        BackupHooks.onChunkRead(folder, chunkPos.x, chunkPos.z, cir.getReturnValue());
+        BackupHooks.onChunkRead(folder, ChunkPosCompat.x(chunkPos), ChunkPosCompat.z(chunkPos), cir.getReturnValue());
     }
 }

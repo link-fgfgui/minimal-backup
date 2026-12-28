@@ -31,7 +31,7 @@ public abstract class LevelStorageSourceMixin {
             BiFunction<Path, DataFixer, ?> reader, CallbackInfoReturnable<Object> cir) {
         Path file = levelDirectory.dataFile();
         if (file == null || file.getFileName() == null
-                || !"level.dat".equals(file.getFileName().toString())) {
+                || !BackupHooks.levelFileName().equals(file.getFileName().toString())) {
             return;
         }
         if (BackupRuntime.get() == null) {

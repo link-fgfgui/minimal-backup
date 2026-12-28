@@ -4,6 +4,7 @@ import io.github.linkfgfgui.minimalbackup.engine.Log;
 import io.github.linkfgfgui.minimalbackup.engine.VaultPaths;
 import io.github.linkfgfgui.minimalbackup.mixin.ConnectionAccess;
 import io.github.linkfgfgui.minimalbackup.server.BackupRuntime;
+import io.github.linkfgfgui.minimalbackup.server.RestoreHandoff;
 import io.github.linkfgfgui.minimalbackup.server.RestoreHold;
 import java.lang.reflect.Proxy;
 import java.nio.file.Files;
@@ -128,7 +129,7 @@ public final class RestoreReconnect {
         Connection connection = client.getConnection() == null
                 ? null : client.getConnection().getConnection();
         if (connection != null) {
-            connection.disconnect(Component.translatable("minimalbackup.restore.reconnect"));
+            connection.disconnect(RestoreHandoff.reconnectMessage());
         }
     }
 
@@ -180,9 +181,10 @@ public final class RestoreReconnect {
         if (!armed) {
             return;
         }
-        if (remote && client.screen instanceof net.minecraft.client.gui.screens.TitleScreen) {
-            // The player cancelled the reconnect and is back at the menu. Single player also ends
-            // up on the title screen, and that is exactly where the world opener has to run.
+        if (remote && isManualExitScreen(ClientScreens.current())) {
+            // The player cancelled the reconnect or left via PauseScreen -> Disconnect (which opens
+            // JoinMultiplayerScreen) and must not be pulled back into the server. Single player
+            // also ends up on the title screen, and that is where the world opener has to run.
             disarm();
             return;
         }
@@ -221,7 +223,7 @@ public final class RestoreReconnect {
             opener.accept(id);
             return;
         }
-        if (client.screen instanceof ConnectScreen) {
+        if (ClientScreens.current() instanceof ConnectScreen) {
             countdown = RETRY_DELAY;
             return;
         }
@@ -245,8 +247,8 @@ public final class RestoreReconnect {
     private static void announceHold() {
         Minecraft client = Minecraft.getInstance();
         if (client.player != null) {
-            client.player.displayClientMessage(
-                    Component.translatable("minimalbackup.ui.restoring.wait"), false);
+            ChatCompat.send(client.player,
+                    Component.translatable("minimalbackup.ui.restoring.wait"));
         }
         showTitle(Component.translatable("minimalbackup.ui.restoring.title"),
                 Component.translatable("minimalbackup.ui.restoring.wait"));
@@ -255,15 +257,26 @@ public final class RestoreReconnect {
     /** Same overlay as the vanilla {@code /title} command. */
     private static void showTitle(Component title, Component subtitle) {
         Minecraft client = Minecraft.getInstance();
+        //? if >=26.1 {
+        /*client.gui.hud.setTimes(10, 200, 20);
+        client.gui.hud.setTitle(title);
+        client.gui.hud.setSubtitle(subtitle);
+        *///?} else {
         client.gui.setTimes(10, 200, 20);
         client.gui.setTitle(title);
         client.gui.setSubtitle(subtitle);
+        //?}
     }
 
     private static void clearTitle() {
         Minecraft client = Minecraft.getInstance();
+        //? if >=26.1 {
+        /*client.gui.hud.setTitle(null);
+        client.gui.hud.setSubtitle(null);
+        *///?} else {
         client.gui.setTitle(null);
         client.gui.setSubtitle(null);
+        //?}
     }
 
     /** Command-line restores leave a marker; the client reopens the world on its own. */
@@ -305,7 +318,7 @@ public final class RestoreReconnect {
         } catch (RuntimeException e) {
             Log.LOGGER.warn("restore reconnect: cannot silence the held connection: {}", e.toString());
         }
-        connection.disconnect(Component.translatable("minimalbackup.restore.reconnect"));
+        connection.disconnect(RestoreHandoff.reconnectMessage());
     }
 
     /** A listener that swallows the disconnect callback of a connection we close ourselves. */
@@ -333,6 +346,12 @@ public final class RestoreReconnect {
                     }
                     return null;
                 });
+    }
+
+    private static boolean isManualExitScreen(net.minecraft.client.gui.screens.Screen screen) {
+        return screen instanceof net.minecraft.client.gui.screens.TitleScreen
+                || screen instanceof net.minecraft.client.gui.screens.multiplayer.JoinMultiplayerScreen
+                || screen instanceof com.mojang.realmsclient.RealmsMainScreen;
     }
 
     private static void disarm() {

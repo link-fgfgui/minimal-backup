@@ -1,6 +1,6 @@
 name: Release
 
-# Publishing a tag (v0.1.0) builds all four Stonecutter nodes and uploads them to CurseForge.
+# Publishing a tag (v0.1.0) builds all eight Stonecutter nodes and uploads them to CurseForge.
 # The tag must match v<mod.version> from stonecutter.properties.toml.
 #
 # Repository settings required:
@@ -64,8 +64,9 @@ jobs:
       - name: Resolve zstd-jni
         run: |
           mkdir -p .ci
+          zstd=$(python3 -c 'import tomllib; print(tomllib.load(open("stonecutter.properties.toml", "rb"))["deps"]["zstd"])')
           curl -fsSL -o .ci/zstd-jni.jar \
-            https://repo1.maven.org/maven2/com/github/luben/zstd-jni/1.5.7-11/zstd-jni-1.5.7-11.jar
+            "https://repo1.maven.org/maven2/com/github/luben/zstd-jni/$zstd/zstd-jni-$zstd.jar"
 
       - name: Engine tests
         env:

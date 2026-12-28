@@ -10,6 +10,7 @@ import io.github.linkfgfgui.minimalbackup.network.RestoreReadyPayload;
 import io.github.linkfgfgui.minimalbackup.server.BackupRuntime;
 import io.github.linkfgfgui.minimalbackup.server.RestoreHandoff;
 import io.github.linkfgfgui.minimalbackup.server.RestoreHold;
+import io.github.linkfgfgui.minimalbackup.server.ServerRestartCoordinator;
 import io.netty.buffer.Unpooled;
 import java.io.IOException;
 import net.minecraft.network.FriendlyByteBuf;
@@ -75,13 +76,13 @@ public final class MinimalBackupFabric implements ModInitializer {
         if (!runtime.completeRestore(server)) {
             Log.LOGGER.error("restore failed the integrity gate; stopping to keep the old world");
             RestoreHold.close();
-            FabricRestart.started();
+            ServerRestartCoordinator.onServerStarted(server);
             server.halt(false);
             return;
         }
         runtime.maybeFullBaseline(server);
         Log.LOGGER.info("backup runtime ready: {}", runtime.statusText());
-        FabricRestart.started();
+        ServerRestartCoordinator.onServerStarted(server);
         RestoreHold.ready();
     }
 
@@ -93,6 +94,7 @@ public final class MinimalBackupFabric implements ModInitializer {
     }
 
     private static void onServerStopped(MinecraftServer server) {
+        ServerRestartCoordinator.onServerStopped(server);
         BackupRuntime runtime = BackupRuntime.get();
         if (runtime != null) {
             runtime.onServerStopped();

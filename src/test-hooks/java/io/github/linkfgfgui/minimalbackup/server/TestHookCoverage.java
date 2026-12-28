@@ -52,7 +52,7 @@ public final class TestHookCoverage {
         runtime.createSnapshot("test", "coverage");
         runtime.arm("S1");
         HookTestSupport.eq(io.github.linkfgfgui.minimalbackup.engine.Resolver.Kind.PRESENT,
-                runtime.resolveData(world.resolve("data").toString(), "scoreboard").kind(),
+                runtime.resolveFile(world.resolve("data/scoreboard.dat")).kind(),
                 "saved data resolves through the file key");
         runtime.disarm();
     }

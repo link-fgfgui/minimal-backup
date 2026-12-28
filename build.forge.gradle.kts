@@ -10,9 +10,10 @@ fun prop(key: String): String = sc.properties[key]
 version = "${prop("mod.version")}+${sc.current.version}"
 base.archivesName = "${prop("mod.id") as String}-forge"
 
+val forgeJava = 17
 java {
     withSourcesJar()
-    toolchain.languageVersion = JavaLanguageVersion.of(17)
+    toolchain.languageVersion = JavaLanguageVersion.of(forgeJava)
 }
 
 legacyForge {
@@ -73,9 +74,11 @@ dependencies {
     annotationProcessor("org.ow2.asm:asm-analysis:9.7")
 }
 
+val mixinConfig = prop("mixin_config")
+val refmapName = "${prop("mod.id")}.refmap.json"
 mixin {
-    config("minimalbackup.mixins.json")
-    add(sourceSets["main"], "minimalbackup.refmap.json")
+    config(mixinConfig)
+    add(sourceSets["main"], refmapName)
 }
 
 // run/mods is shared by every node, so drop jars left behind by another loader/version.
@@ -98,7 +101,7 @@ tasks {
     processResources {
         filteringCharset = "UTF-8"
         val replaceProperties = mapOf(
-            "minecraft_version" to sc.current.version,
+            "minecraft_range" to prop("mod.mc_compat"),
             "forge_version" to prop("deps.forge"),
             "forge_version_range" to prop("deps.forge_version_range"),
             "loader_version_range" to prop("deps.forge_loader_range"),
@@ -112,27 +115,19 @@ tasks {
         )
         inputs.properties(replaceProperties)
         filesMatching("META-INF/mods.toml") { expand(replaceProperties) }
-        val mixinJava = "JAVA_17"
-        filesMatching("*.mixins.json") { expand("java" to mixinJava) }
-        // Forge runs with SRG method/field names, so the mixin processor's refmap has to be
-        // named in the config or Mixin falls back to literal names and every @Inject misses.
-        doLast {
-            val config = layout.buildDirectory
-                .file("resources/main/minimalbackup.mixins.json").get().asFile
-            if (config.isFile) {
-                config.writeText(config.readText().replaceFirst(
-                    "\"required\": true,",
-                    "\"required\": true,\n  \"refmap\": \"minimalbackup.refmap.json\","
-                ))
-            }
+        // Only SRG builds need the annotation processor's refmap.
+        val refmap = "\n  \"refmap\": \"${refmapName}\","
+        inputs.property("refmap", refmap)
+        filesMatching("*.mixins.json") {
+            if (name != mixinConfig) exclude()
+            else expand("java" to "JAVA_$forgeJava", "refmap" to refmap)
         }
         exclude("fabric.mod.json", "META-INF/neoforge.mods.toml", "*.ct")
-        exclude("minimalbackup.fabric.mixins.json", "minimalbackup.empty.mixins.json")
     }
 
     named<Jar>("jar") {
         manifest {
-            attributes("MixinConfigs" to "minimalbackup.mixins.json")
+            attributes("MixinConfigs" to mixinConfig)
         }
         val name = prop("mod.id")
         inputs.property("mod_id", name)

@@ -54,13 +54,18 @@ dependencies {
     include("com.github.luben:zstd-jni:${property("deps.zstd")}")
 
     // Optional client UI. Loom remaps both jars from intermediary for compile and dev runtime;
-    // production users install them separately, so nothing is embedded.
-    val uilibVersion = sc.properties.get<String>("deps.uilib")
-    val architecturyVersion = sc.properties.get<String>("deps.architectury")
-    modCompileOnly("maven.modrinth:ui-lib:$uilibVersion")
-    modCompileOnly("dev.architectury:architectury-fabric:$architecturyVersion")
-    modRuntimeOnly("maven.modrinth:ui-lib:$uilibVersion")
-    modRuntimeOnly("dev.architectury:architectury-fabric:$architecturyVersion")
+    // production users install them separately, so nothing is embedded. UILib has no 1.21.4 build,
+    // so that node compiles without it; its legacy screen is condition-wrapped in the sources.
+    val uilibVersion = sc.properties.getOrNull<String>("deps.uilib")
+    val architecturyVersion = sc.properties.getOrNull<String>("deps.architectury")
+    if (uilibVersion != null) {
+        modCompileOnly("maven.modrinth:ui-lib:$uilibVersion")
+        modRuntimeOnly("maven.modrinth:ui-lib:$uilibVersion")
+    }
+    if (architecturyVersion != null) {
+        modCompileOnly("dev.architectury:architectury-fabric:$architecturyVersion")
+        modRuntimeOnly("dev.architectury:architectury-fabric:$architecturyVersion")
+    }
 }
 
 // run/mods is shared by every node, so drop jars left behind by another loader/version.
@@ -81,10 +86,6 @@ tasks.matching { it.name.startsWith("run") || it.name.startsWith("prepare") }.co
 
 loom {
     fabricModJsonPath = rootProject.file("src/main/resources/fabric.mod.json")
-    accessWidenerPath = sc.process(
-        rootProject.file("src/main/resources/minimalbackup.ct"),
-        "build/processed.ct"
-    )
 
     decompilerOptions.named("vineflower") {
         options.put("mark-corresponding-synthetics", "1")
@@ -110,7 +111,6 @@ java {
     sourceCompatibility = requiredJava
 
     toolchain {
-        vendor = JvmVendorSpec.ADOPTIUM
         languageVersion = JavaLanguageVersion.of(requiredJava.majorVersion)
     }
 }
@@ -141,14 +141,11 @@ tasks {
         filesMatching("fabric.mod.json") { expand(props) }
 
         val mixinJava = "JAVA_${requiredJava.majorVersion}"
-        filesMatching("*.mixins.json") { expand("java" to mixinJava) }
-
-        exclude("META-INF/neoforge.mods.toml", "META-INF/mods.toml")
-        // The accessor mixin targets a class that only exists since 1.20.2; older nodes point at
-        // the empty config instead and must not ship a config that lists a missing mixin.
-        if (sc.current.parsed < "1.20.2") {
-            exclude("minimalbackup.fabric.mixins.json")
+        filesMatching("*.mixins.json") {
+            if (name != props["mixin_config"] && name != props["mixin_config_extra"]) exclude()
+            else expand("java" to mixinJava, "refmap" to "")
         }
+        exclude("META-INF/neoforge.mods.toml", "META-INF/mods.toml")
     }
 
     withType<Jar> {

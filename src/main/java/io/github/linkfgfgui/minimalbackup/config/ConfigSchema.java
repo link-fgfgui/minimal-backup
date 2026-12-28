@@ -21,7 +21,8 @@ public final class ConfigSchema {
     public enum Type {
         BOOL,
         INT,
-        LONG
+        LONG,
+        ENUM
     }
 
     /**
@@ -116,6 +117,10 @@ public final class ConfigSchema {
                 "Force a save after a restore so the result reaches disk."));
         list.add(new Option("restore.restoreMarker", Type.BOOL, true, 0, 0, Side.SERVER,
                 "Write restore.marker so a crash resumes the restore on the next start."));
+        list.add(new Option("restore.restartMode", Type.ENUM, RestartMode.AUTO, 0, 0, Side.SERVER,
+                "Dedicated server restart strategy: AUTO (in-process when preflight succeeds, else "
+                        + "warn and stop for external restart), IN_PROCESS (refuse if unsafe), or "
+                        + "EXTERNAL (write restore.marker and stop normally without spawning a JVM)."));
 
         // ui (client)
         list.add(new Option("ui.showTombstones", Type.BOOL, false, 0, 0, Side.CLIENT,

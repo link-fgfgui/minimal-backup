@@ -1,19 +1,25 @@
 {
-  "required": true,
+  "required": true,${refmap}
   "minVersion": "0.8",
   "package": "io.github.linkfgfgui.minimalbackup.mixin",
   "compatibilityLevel": "${java}",
   "mixins": [
+    "ChunkStorageAccess",
     "ConnectionAccess",
+    "DedicatedServerAccess",
+    "DedicatedServerSettingsAccess",
     "DimensionDataStorageMixin",
     "IOWorkerMixin",
     "LevelStorageAccessMixin",
     "LevelStorageSourceMixin",
+    "MinecraftServerAccess",
     "PlayerDataStorageMixin",
     "RegionFileStorageAccess",
     "RegionFileStorageMixin",
     "SavedDataMixin",
+    "ServerConnectionListenerAccess",
     "ServerGamePacketListenerAccess",
+    "ServerMainMixin",
     "UtilMixin"
   ],
   "client": [],

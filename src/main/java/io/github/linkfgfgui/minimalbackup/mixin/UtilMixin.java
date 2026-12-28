@@ -1,7 +1,11 @@
 package io.github.linkfgfgui.minimalbackup.mixin;
 
 import io.github.linkfgfgui.minimalbackup.server.RestoreSwap;
+//? if >=26.3 {
+/*import net.minecraft.util.Util;
+*///?} else {
 import net.minecraft.Util;
+//?}
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;

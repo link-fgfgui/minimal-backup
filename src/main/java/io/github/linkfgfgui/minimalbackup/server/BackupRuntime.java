@@ -47,6 +47,7 @@ public final class BackupRuntime {
 
     private final Path worldDir;
     private final String worldKey;
+    private final String vaultKey;
     private final Path vaultRoot;
     private final Path snapshotRoot;
     private final Timeline timeline;
@@ -71,14 +72,12 @@ public final class BackupRuntime {
     /** level.dat changed while the mod was not running (mod disabled, crash, external tool). */
     private volatile boolean worldChangedOutside;
 
-    private BackupRuntime(Path worldDir, Timeline timeline) {
-        this.worldDir = worldDir.toAbsolutePath().normalize();
-        Path name = this.worldDir.getFileName();
-        if (name == null) {
-            throw new IllegalArgumentException("world directory has no name: " + worldDir);
-        }
-        this.worldKey = name.toString();
-        this.vaultRoot = VaultPaths.vaultRoot(MinimalBackup.gameDir(), worldKey);
+    private BackupRuntime(Path worldDir, String worldKey, String vaultKey, Path vaultRoot,
+                          Timeline timeline) {
+        this.worldDir = worldDir;
+        this.worldKey = worldKey;
+        this.vaultKey = vaultKey;
+        this.vaultRoot = vaultRoot;
         this.snapshotRoot = VaultPaths.snapshotRoot(vaultRoot);
         this.timeline = timeline;
         this.checkpoint = new Checkpoint(snapshotRoot, timeline,
@@ -90,26 +89,32 @@ public final class BackupRuntime {
         this.buffer.setOverflowHandler(this::overflowCheckpoint);
     }
 
+    private record VaultBinding(String worldKey, String vaultKey, Path vaultRoot,
+                                Path snapshotRoot) {
+    }
+
     /** Returns the runtime for this world, loading the timeline on first use. */
     public static BackupRuntime init(Path worldDir) throws IOException {
+        Path canonicalWorld = VaultPaths.canonicalPath(worldDir);
         BackupRuntime current = instance;
-        if (current != null && current.worldDir.equals(worldDir.toAbsolutePath().normalize())) {
+        if (current != null && current.worldDir.equals(canonicalWorld)) {
             current.refreshConfig();
             return current;
         }
         synchronized (BackupRuntime.class) {
             current = instance;
-            if (current != null && current.worldDir.equals(worldDir.toAbsolutePath().normalize())) {
+            if (current != null && current.worldDir.equals(canonicalWorld)) {
                 current.refreshConfig();
                 return current;
             }
-            Path normalized = worldDir.toAbsolutePath().normalize();
-            Files.createDirectories(VaultPaths.snapshotRoot(VaultPaths.vaultRoot(MinimalBackup.gameDir(),
-                    normalized.getFileName().toString())));
-            Path index = VaultPaths.indexFile(VaultPaths.vaultRoot(MinimalBackup.gameDir(),
-                    normalized.getFileName().toString()));
+            // A failed bind must not leave the previous world's overlay or write gate active.
+            instance = null;
+            Path gameDir = VaultPaths.canonicalPath(MinimalBackup.gameDir());
+            VaultBinding binding = resolveAndVerifyVault(gameDir, canonicalWorld);
+            Path index = VaultPaths.indexFile(binding.vaultRoot());
             Timeline timeline = Files.exists(index) ? Timeline.load(index) : Timeline.empty();
-            BackupRuntime created = new BackupRuntime(normalized, timeline);
+            BackupRuntime created = new BackupRuntime(canonicalWorld, binding.worldKey(),
+                    binding.vaultKey(), binding.vaultRoot(), timeline);
             if (Files.exists(index)) {
                 SelfHealing.Report report = new SelfHealing().heal(created.snapshotRoot, timeline);
                 if (report.tempFilesDeleted() > 0 || report.filesTruncated() > 0
@@ -125,6 +130,132 @@ public final class BackupRuntime {
             instance = created;
             return created;
         }
+    }
+
+    private static VaultBinding resolveAndVerifyVault(Path gameDir, Path canonicalWorld)
+            throws IOException {
+        Path name = canonicalWorld.getFileName();
+        if (name == null) {
+            throw new IllegalArgumentException("world directory has no name: " + canonicalWorld);
+        }
+        String leaf = VaultPaths.requireWorldKey(name.toString());
+        if (VaultPaths.isDefaultWorldLocation(gameDir, canonicalWorld)) {
+            Path vaultRoot = VaultPaths.vaultRoot(gameDir, leaf);
+            Path snapshotRoot = VaultPaths.snapshotRoot(vaultRoot);
+            Path owner = readVaultOwner(snapshotRoot);
+            if (owner != null) {
+                if (!owner.equals(canonicalWorld)) {
+                    throw new IOException("backup vault " + vaultRoot + " belongs to " + owner
+                            + ", refusing to reuse it for " + canonicalWorld);
+                }
+            } else {
+                if (hasVaultData(snapshotRoot)) {
+                    verifyLegacyOwner(gameDir, canonicalWorld, leaf, snapshotRoot);
+                }
+                writeVaultOwner(snapshotRoot, canonicalWorld);
+            }
+            return new VaultBinding(leaf, leaf, vaultRoot, snapshotRoot);
+        }
+
+        // Non-default --universe location: isolate backups per canonical world path.
+        String scopedKey = VaultPaths.scopedWorldKey(leaf, canonicalWorld);
+        Path scopedRoot = VaultPaths.vaultRoot(gameDir, scopedKey);
+        Path scopedSnap = VaultPaths.snapshotRoot(scopedRoot);
+        if (Files.exists(scopedRoot)) {
+            Path owner = readVaultOwner(scopedSnap);
+            if (owner != null) {
+                if (!owner.equals(canonicalWorld)) {
+                    throw new IOException("backup vault " + scopedRoot + " belongs to " + owner
+                            + ", refusing to reuse it for " + canonicalWorld);
+                }
+            } else if (hasVaultData(scopedSnap)) {
+                throw new IOException("backup vault " + scopedRoot + " has unknown ownership "
+                        + "(missing " + VaultPaths.VAULT_OWNER_NAME + "); refusing to reuse it "
+                        + "for " + canonicalWorld);
+            } else {
+                writeVaultOwner(scopedSnap, canonicalWorld);
+            }
+            return new VaultBinding(leaf, scopedKey, scopedRoot, scopedSnap);
+        }
+
+        // Refuse to silently bypass or adopt an un-owned legacy vault with the same leaf name.
+        Path legacyRoot = VaultPaths.vaultRoot(gameDir, leaf);
+        Path legacySnap = VaultPaths.snapshotRoot(legacyRoot);
+        if (hasVaultData(legacySnap) && readVaultOwner(legacySnap) == null) {
+            throw new IOException("legacy backup vault " + legacyRoot + " has unknown ownership "
+                    + "(missing " + VaultPaths.VAULT_OWNER_NAME + ") while opening non-default "
+                    + "world " + canonicalWorld + "; refusing to migrate or overwrite");
+        }
+        writeVaultOwner(scopedSnap, canonicalWorld);
+        return new VaultBinding(leaf, scopedKey, scopedRoot, scopedSnap);
+    }
+
+    private static void verifyLegacyOwner(Path gameDir, Path canonicalWorld, String leaf,
+                                          Path snapshotRoot) throws IOException {
+        Path vaultRoot = snapshotRoot.getParent();
+        Path dedicatedCandidate = gameDir.resolve(leaf);
+        Path savesCandidate = gameDir.resolve("saves").resolve(leaf);
+        if (hasWorldMarker(dedicatedCandidate) && hasWorldMarker(savesCandidate)) {
+            throw new IOException("ambiguous legacy backup vault " + vaultRoot
+                    + " (missing " + VaultPaths.VAULT_OWNER_NAME + "): both "
+                    + dedicatedCandidate + " and " + savesCandidate
+                    + " exist; manual verification required");
+        }
+        // Old custom universes also used the bare leaf. Directory names alone prove
+        // nothing, and an unowned pending transaction must never run automatically.
+        Path state = snapshotRoot.resolve(VaultPaths.WORLD_STATE_NAME);
+        String hash = levelDataHash(canonicalWorld.resolve(BackupHooks.levelFileName()));
+        if (Files.exists(snapshotRoot.resolve(VaultPaths.RESTORE_MARKER_NAME))
+                || Files.exists(snapshotRoot.resolve(VaultPaths.REJOIN_MARKER_NAME))
+                || hash.isEmpty() || !Files.isRegularFile(state)
+                || !Files.readAllLines(state, StandardCharsets.UTF_8).contains("levelData=" + hash)) {
+            throw new IOException("legacy backup vault " + vaultRoot + " has unknown ownership; "
+                    + "verify the world and pending restore before creating "
+                    + snapshotRoot.resolve(VaultPaths.VAULT_OWNER_NAME));
+        }
+    }
+
+    private static boolean hasVaultData(Path snapshotRoot) throws IOException {
+        if (!Files.isDirectory(snapshotRoot)) {
+            return false;
+        }
+        if (Files.exists(snapshotRoot.resolve(VaultPaths.INDEX_FILE_NAME))
+                || Files.exists(snapshotRoot.resolve(VaultPaths.RESTORE_MARKER_NAME))
+                || Files.exists(snapshotRoot.resolve(VaultPaths.REJOIN_MARKER_NAME))
+                || Files.exists(snapshotRoot.resolve(VaultPaths.WORLD_STATE_NAME))) {
+            return true;
+        }
+        return !VaultPaths.listZpacks(snapshotRoot).isEmpty();
+    }
+
+    private static boolean hasWorldMarker(Path worldDir) {
+        String levelFile = BackupHooks.levelFileName();
+        return Files.isRegularFile(worldDir.resolve(levelFile))
+                || Files.isRegularFile(worldDir.resolve(levelFile + "_old"));
+    }
+
+    private static Path readVaultOwner(Path snapshotRoot) throws IOException {
+        Path ownerFile = snapshotRoot.resolve(VaultPaths.VAULT_OWNER_NAME);
+        if (!Files.isRegularFile(ownerFile)) {
+            return null;
+        }
+        String raw = "";
+        for (String line : Files.readAllLines(ownerFile, StandardCharsets.UTF_8)) {
+            if (line.startsWith("worldDir=")) {
+                raw = line.substring("worldDir=".length()).trim();
+                break;
+            }
+        }
+        if (raw.isEmpty()) {
+            throw new IOException("invalid " + VaultPaths.VAULT_OWNER_NAME + " in " + snapshotRoot);
+        }
+        return VaultPaths.canonicalPath(Path.of(raw));
+    }
+
+    private static void writeVaultOwner(Path snapshotRoot, Path canonicalWorld) throws IOException {
+        Files.createDirectories(snapshotRoot);
+        byte[] content = ("worldDir=" + canonicalWorld + "\n").getBytes(StandardCharsets.UTF_8);
+        AtomicFiles.write(snapshotRoot.resolve(VaultPaths.VAULT_OWNER_NAME), content);
     }
 
     /**
@@ -182,6 +313,10 @@ public final class BackupRuntime {
 
     public String worldKey() {
         return worldKey;
+    }
+
+    public String vaultKey() {
+        return vaultKey;
     }
 
     public Path snapshotRoot() {
@@ -321,6 +456,10 @@ public final class BackupRuntime {
         }
         LOG.warn("starting optional full baseline; the server may stall while region reads run");
         FullBaselineImporter.Report report = FullBaselineImporter.run(this, server);
+        if (report.failures > 0) {
+            LOG.warn("full baseline incomplete, skipping completion marker: {}", report.errors);
+            return;
+        }
         if (report.chunksPresent == 0 && report.filesCaptured == 0) {
             LOG.warn("full baseline captured nothing (region files may not be flushed yet); "
                     + "it will run again on the next start or via /backup baseline confirm");
@@ -404,7 +543,7 @@ public final class BackupRuntime {
         }
         // 新实例读 level.dat 时，旧实例的停服保存已经结束；此时把 JSON 写回磁盘，
         // 早于玩家数据/进度被读取。只做一次。
-        if (restoring && !jsonMaterialized && "level.dat".equals(key)) {
+        if (restoring && !jsonMaterialized && BackupHooks.levelFileName().equals(key)) {
             materializeJson();
         }
         return resolve(new TargetKey(key, 0L), Block.TYPE_FILE);
@@ -422,20 +561,6 @@ public final class BackupRuntime {
         } catch (IOException | RuntimeException e) {
             LOG.error("restore: cannot materialize json files: {}", e.toString());
         }
-    }
-
-    public Resolver.Result resolveData(String dataFolder, String name) {
-        String slot = armedSlot;
-        if (slot == null) {
-            return Resolver.Result.passthrough();
-        }
-        Path folder = Path.of(dataFolder);
-        Path file = folder.resolve(name + ".dat");
-        String key = SnapshotKeys.fileKey(worldDir, file);
-        if (key == null) {
-            return Resolver.Result.passthrough();
-        }
-        return resolve(new TargetKey(key, 0L), Block.TYPE_FILE);
     }
 
     private Resolver.Result resolve(TargetKey target, int subTargetType) {
@@ -467,6 +592,11 @@ public final class BackupRuntime {
 
     public Snapshot createSnapshot(String source, String displayName, String createdBy)
             throws IOException {
+        return createSnapshot(source, displayName, createdBy, null);
+    }
+
+    private Snapshot createSnapshot(String source, String displayName, String createdBy,
+                                    String restoreTarget) throws IOException {
         synchronized (lock) {
             Checkpoint current = checkpoint;
             JsonStore.Plan json = ConfigHolder.values().bool("backup.copyJson")
@@ -512,7 +642,7 @@ public final class BackupRuntime {
             LOG.info("created {} gen={} entries={} logical={} physical={}", snapshot.slot(),
                     snapshot.generation(), snapshot.entryCount(), snapshot.logicalBytes(),
                     snapshot.physicalBytes());
-            enforceRetention();
+            enforceRetention(restoreTarget);
             return snapshot;
         }
     }
@@ -534,10 +664,10 @@ public final class BackupRuntime {
     }
 
     /**
-     * Tombstones the oldest snapshots above the retention limits. The head and the armed slot are
-     * never touched, and tombstones keep their generation so later snapshots stay resolvable.
+     * Tombstones the oldest snapshots above the retention limits. Keep the head, active overlay and
+     * target of an in-flight restore, even if the checkpoint temporarily exceeds the limit.
      */
-    private void enforceRetention() throws IOException {
+    private void enforceRetention(String restoreTarget) throws IOException {
         int keep = ConfigHolder.values().integer("backup.retentionKeep");
         long maxBytes = ConfigHolder.values().longValue("backup.retentionMaxBytes");
         List<Snapshot> live = new ArrayList<>();
@@ -556,7 +686,8 @@ public final class BackupRuntime {
         while (index < live.size() - 1
                 && (live.size() - index > keep || (maxBytes > 0 && total > maxBytes))) {
             Snapshot oldest = live.get(index);
-            if (!oldest.slot().equals(timeline.head()) && !oldest.slot().equals(armedSlot)) {
+            if (!oldest.slot().equals(timeline.head()) && !oldest.slot().equals(armedSlot)
+                    && !oldest.slot().equals(restoreTarget)) {
                 timeline.tombstone(oldest.slot());
                 total -= oldest.physicalBytes();
                 changed = true;
@@ -701,7 +832,7 @@ public final class BackupRuntime {
             // of a save made outside the mod.
             return;
         }
-        String hash = levelDataHash(worldDir.resolve("level.dat"));
+        String hash = levelDataHash(worldDir.resolve(BackupHooks.levelFileName()));
         if (hash.isEmpty()) {
             return;
         }
@@ -716,7 +847,7 @@ public final class BackupRuntime {
     }
 
     private void checkWorldState() {
-        Path levelData = worldDir.resolve("level.dat");
+        Path levelData = worldDir.resolve(BackupHooks.levelFileName());
         Path state = snapshotRoot.resolve(VaultPaths.WORLD_STATE_NAME);
         if (!Files.isRegularFile(levelData) || !Files.isRegularFile(state)) {
             return;
@@ -772,8 +903,15 @@ public final class BackupRuntime {
         }
     }
 
-    public Snapshot prepareRestore(String slot) throws IOException {
+    /**
+     * Pre-flight validation before flushing or writing restore markers. Safe to call while the
+     * server is live: never mutates runtime state or disk markers.
+     */
+    public Snapshot validateRestoreTarget(String slot) throws IOException {
         synchronized (lock) {
+            if (!Files.isDirectory(worldDir)) {
+                throw new IOException("world directory does not exist: " + worldDir);
+            }
             Snapshot target = timeline.snapshot(slot);
             if (target == null) {
                 throw new IOException("unknown snapshot: " + slot);
@@ -787,7 +925,7 @@ public final class BackupRuntime {
             // After a completed restore the session keeps serving that snapshot and stops
             // capturing, so a second restore is allowed and simply replaces the overlay. Only a
             // restore that was armed but never completed blocks another one.
-            if (restoring && armedSlot != null && !armedSlot.equals(slot)) {
+            if (restoring && armedSlot != null) {
                 throw new IOException("a restore is already in progress: " + armedSlot);
             }
             VerifyReport report = verify(slot);
@@ -795,38 +933,90 @@ public final class BackupRuntime {
                 throw new IOException("snapshot failed verification: " + report.failures
                         + " broken target(s); first: " + report.errors.get(0));
             }
+            return target;
+        }
+    }
+
+    public Snapshot prepareRestore(String slot) throws IOException {
+        synchronized (lock) {
+            requireRestoreMarker();
+            Snapshot target = validateRestoreTarget(slot);
             if (!buffer.isEmpty()
                     && ConfigHolder.values().bool("restore.autoCheckpointBeforeRestore")) {
-                createSnapshot("pre-restore", "before restore " + slot);
+                createSnapshot("pre-restore", "before restore " + slot, "", slot);
             }
             arm(slot);
             return target;
         }
     }
 
+    private static void requireRestoreMarker() throws IOException {
+        if (!ConfigHolder.values().bool("restore.restoreMarker")) {
+            throw new IOException("restore.restoreMarker must be enabled to arm a restore");
+        }
+    }
+
     public void arm(String slot) throws IOException {
-        Snapshot target = timeline.snapshot(slot);
-        if (target == null) {
-            throw new IOException("unknown snapshot: " + slot);
-        }
-        armedSlot = slot;
-        restoring = true;
-        jsonMaterialized = false;
-        coverHits.set(0);
-        coverAbsent.set(0);
-        passThrough.set(0);
-        lastError = "";
-        if (ConfigHolder.values().bool("restore.restoreMarker")) {
+        synchronized (lock) {
+            Snapshot target = timeline.snapshot(slot);
+            if (target == null) {
+                throw new IOException("unknown snapshot: " + slot);
+            }
+            if (target.tombstone() || target.damaged()) {
+                throw new IOException("cannot arm a deleted or damaged snapshot: " + slot);
+            }
+            requireRestoreMarker();
             Path marker = snapshotRoot.resolve(VaultPaths.RESTORE_MARKER_NAME);
-            String content = "slot=" + slot + "\nphase=armed\nat="
-                    + System.currentTimeMillis() + "\n";
-            Files.writeString(marker, content, StandardCharsets.UTF_8,
-                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
-            Files.writeString(snapshotRoot.resolve(VaultPaths.REJOIN_MARKER_NAME), content,
-                    StandardCharsets.UTF_8, StandardOpenOption.CREATE,
-                    StandardOpenOption.TRUNCATE_EXISTING);
+            Path rejoin = snapshotRoot.resolve(VaultPaths.REJOIN_MARKER_NAME);
+            byte[] content = ("slot=" + slot + "\nphase=armed\nat="
+                    + System.currentTimeMillis() + "\n").getBytes(StandardCharsets.UTF_8);
+            writeMarkersAtomically(marker, rejoin, content);
+            armedSlot = slot;
+            restoring = true;
+            jsonMaterialized = false;
+            coverHits.set(0);
+            coverAbsent.set(0);
+            passThrough.set(0);
+            lastError = "";
+            LOG.warn("restore armed for {}; writes are not captured until disarm", slot);
         }
-        LOG.warn("restore armed for {}; writes are not captured until disarm", slot);
+    }
+
+    private static void writeMarkersAtomically(Path marker, Path rejoin, byte[] content)
+            throws IOException {
+        boolean markerExisted = Files.exists(marker);
+        byte[] prevMarker = Files.isRegularFile(marker) ? Files.readAllBytes(marker) : null;
+        boolean rejoinExisted = Files.exists(rejoin);
+        byte[] prevRejoin = Files.isRegularFile(rejoin) ? Files.readAllBytes(rejoin) : null;
+        boolean markerAttempted = false;
+        boolean rejoinAttempted = false;
+        try {
+            markerAttempted = true;
+            AtomicFiles.write(marker, content);
+            rejoinAttempted = true;
+            AtomicFiles.write(rejoin, content);
+        } catch (IOException | RuntimeException e) {
+            if (rejoinAttempted) {
+                rollbackMarker(rejoin, rejoinExisted, prevRejoin, e);
+            }
+            if (markerAttempted) {
+                rollbackMarker(marker, markerExisted, prevMarker, e);
+            }
+            throw e;
+        }
+    }
+
+    private static void rollbackMarker(Path path, boolean existed, byte[] previous,
+                                       Throwable failure) {
+        try {
+            if (previous != null) {
+                AtomicFiles.write(path, previous);
+            } else if (!existed) {
+                Files.deleteIfExists(path);
+            }
+        } catch (IOException | RuntimeException rollbackError) {
+            failure.addSuppressed(rollbackError);
+        }
     }
 
     public void renameSnapshot(String slot, String displayName) throws IOException {
@@ -1009,7 +1199,9 @@ public final class BackupRuntime {
                 // A status call must never fail because a file vanished during the walk.
             }
         }
-        return "world=" + worldKey + " snapshots=" + timeline.size() + " head=" + timeline.head()
+        return "world=" + worldKey
+                + (vaultKey.equals(worldKey) ? "" : " vault=" + vaultKey)
+                + " snapshots=" + timeline.size() + " head=" + timeline.head()
                 + " buffered=" + buffer.size() + " bufferedBytes=" + buffer.bytes()
                 + " vaultBytes=" + vaultBytes
                 + (head == null ? "" : " last=" + head.slot() + "/" + head.source()

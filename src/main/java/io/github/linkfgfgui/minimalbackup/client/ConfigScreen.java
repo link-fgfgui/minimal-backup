@@ -1,3 +1,4 @@
+//? if <26.1 {
 package io.github.linkfgfgui.minimalbackup.client;
 
 import io.github.linkfgfgui.minimalbackup.config.ConfigHolder;
@@ -63,7 +64,7 @@ public final class ConfigScreen extends Screen {
 
     @Override
     public void onClose() {
-        Minecraft.getInstance().setScreen(parent);
+        ClientScreens.open(parent);
     }
 
     @Override
@@ -77,3 +78,4 @@ public final class ConfigScreen extends Screen {
                         : "minimalbackup.config.off"));
     }
 }
+//?}

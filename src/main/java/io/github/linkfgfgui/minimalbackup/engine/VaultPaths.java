@@ -1,9 +1,12 @@
 package io.github.linkfgfgui.minimalbackup.engine;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -38,6 +41,8 @@ public final class VaultPaths {
      * 所以内容哈希就是最可靠的见证。
      */
     public static final String WORLD_STATE_NAME = "world.state";
+    /** 快照库归属元数据文件：记录该库绑定的规范化世界目录绝对路径。 */
+    public static final String VAULT_OWNER_NAME = "vault.owner";
     /** 块文件名后缀。 */
     public static final String ZPACK_SUFFIX = ".zpack";
     /** 压实临时文件后缀；自愈会删除所有以它结尾的残留。 */
@@ -94,6 +99,53 @@ public final class VaultPaths {
                     .forEach(files::add);
         }
         return files;
+    }
+
+    /** 规范化世界目录路径：存在时解析符号链接，否则退回绝对规范路径。 */
+    public static Path canonicalPath(Path path) {
+        if (path == null) {
+            throw new IllegalArgumentException("null path");
+        }
+        Path normalized = path.toAbsolutePath().normalize();
+        if (Files.exists(normalized)) {
+            try {
+                return normalized.toRealPath();
+            } catch (IOException ignored) {
+                return normalized;
+            }
+        }
+        return normalized;
+    }
+
+    /** 为非默认 --universe 下的同名世界生成带路径短哈希的独立库键。 */
+    public static String scopedWorldKey(String worldKey, Path canonicalWorldDir) {
+        String valid = requireWorldKey(worldKey);
+        Path canonical = canonicalPath(canonicalWorldDir);
+        byte[] digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256")
+                    .digest(canonical.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+        StringBuilder suffix = new StringBuilder(8);
+        for (int i = 0; i < 4; i++) {
+            int b = digest[i] & 0xFF;
+            suffix.append(Character.forDigit((b >> 4) & 0xF, 16));
+            suffix.append(Character.forDigit(b & 0xF, 16));
+        }
+        return requireWorldKey(valid + "__" + suffix);
+    }
+
+    /** 判断世界是否位于默认目录（&lt;gameDir&gt;/&lt;world&gt; 或 &lt;gameDir&gt;/saves/&lt;world&gt;）。 */
+    public static boolean isDefaultWorldLocation(Path gameDir, Path canonicalWorldDir) {
+        Path canonicalGame = canonicalPath(gameDir);
+        Path canonicalWorld = canonicalPath(canonicalWorldDir);
+        Path parent = canonicalWorld.getParent();
+        if (parent == null) {
+            return false;
+        }
+        return parent.equals(canonicalGame) || parent.equals(canonicalGame.resolve("saves"));
     }
 
     /** 世界存档文件夹名合法性：非空、不含分隔符/盘符、不是 {@code .}/{@code ..}。 */
@@ -159,7 +211,8 @@ public final class VaultPaths {
      */
     public static boolean isExcluded(String relPath) {
         String key = normalizeKey(relPath);
-        if (key.equals(RESTORE_MARKER_NAME) || key.equals(REJOIN_MARKER_NAME)) {
+        if (key.equals(RESTORE_MARKER_NAME) || key.equals(REJOIN_MARKER_NAME)
+                || key.equals(VAULT_OWNER_NAME)) {
             return true;
         }
         String name = key.substring(key.lastIndexOf('/') + 1);

@@ -1,22 +1,23 @@
 package io.github.linkfgfgui.minimalbackup.server;
 
 import io.github.linkfgfgui.minimalbackup.engine.Log;
+import io.github.linkfgfgui.minimalbackup.mixin.ChunkStorageAccess;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Stream;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.resources.ResourceKey;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ChunkMap;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
-import net.minecraft.world.level.Level;
 import net.minecraft.world.level.storage.LevelResource;
 
 /**
@@ -47,19 +48,25 @@ public final class FullBaselineImporter {
 
     public static Report run(BackupRuntime runtime, MinecraftServer server) {
         Report report = new Report();
-        Path world = server.getWorldPath(LevelResource.ROOT);
+        Set<Path> folders = new LinkedHashSet<>();
+        folders.add(server.getWorldPath(LevelResource.PLAYER_DATA_DIR));
+        //? if >=26.1 {
+        /*folders.add(((SavedDataFolder) server.getDataStorage()).minimalbackup$dataFolder());
+        *///?}
         for (ServerLevel level : server.getAllLevels()) {
-            Path dimensionRoot = dimensionRoot(world, level.dimension());
-            Path regionDir = dimensionRoot.resolve("region");
-            if (!Files.isDirectory(regionDir)) {
+            folders.add(((SavedDataFolder) level.getDataStorage()).minimalbackup$dataFolder());
+            ChunkMap map = level.getChunkSource().chunkMap;
+            // Use the same worker as map.read(), including for custom dimension layouts.
+            RegionFolder worker = (RegionFolder) ((ChunkStorageAccess) map).minimalbackup$worker();
+            Path regionDir = worker.minimalbackup$folder();
+            if (Files.notExists(regionDir)) {
                 continue;
             }
-            ChunkMap map = level.getChunkSource().chunkMap;
             List<Path> files;
             try (Stream<Path> stream = Files.list(regionDir)) {
                 files = stream.filter(path -> path.getFileName().toString().endsWith(".mca"))
                         .toList();
-            } catch (IOException e) {
+            } catch (IOException | UncheckedIOException e) {
                 report.failures++;
                 report.errors.add(regionDir + ": " + e.getMessage());
                 continue;
@@ -93,23 +100,9 @@ public final class FullBaselineImporter {
             }
         }
 
-        for (Path file : List.of(world.resolve("level.dat"))) {
-            readFile(runtime, file, report);
-        }
-        for (String dir : List.of("data", "playerdata")) {
-            Path folder = world.resolve(dir);
-            if (!Files.isDirectory(folder)) {
-                continue;
-            }
-            try (Stream<Path> stream = Files.list(folder)) {
-                for (Path file : stream.filter(path -> path.getFileName().toString().endsWith(".dat"))
-                        .toList()) {
-                    readFile(runtime, file, report);
-                }
-            } catch (IOException e) {
-                report.failures++;
-                report.errors.add(folder + ": " + e.getMessage());
-            }
+        readFile(runtime, server.getWorldPath(LevelResource.LEVEL_DATA_FILE), report);
+        for (Path folder : folders) {
+            importFolder(runtime, folder, report);
         }
         LOG.info("full baseline: regions={} chunksRead={} chunksPresent={} filesRead={} "
                         + "filesCaptured={} failures={}", report.regions, report.chunksRead,
@@ -123,7 +116,7 @@ public final class FullBaselineImporter {
         }
         report.filesRead++;
         try {
-            CompoundTag tag = PlatformNbt.read(file);
+            CompoundTag tag = NbtCodec.readPossiblyCompressed(file);
             if (runtime.captureFullBaselineFile(file, tag)) {
                 report.filesCaptured++;
             }
@@ -135,18 +128,17 @@ public final class FullBaselineImporter {
         }
     }
 
-    static Path dimensionRoot(Path world, ResourceKey<Level> dimension) {
-        ResourceLocation id = dimension.location();
-        if (id.equals(Level.OVERWORLD.location())) {
-            return world;
+    static void importFolder(BackupRuntime runtime, Path folder, Report report) {
+        if (Files.notExists(folder)) {
+            return;
         }
-        if (id.equals(Level.NETHER.location())) {
-            return world.resolve("DIM-1");
+        try (Stream<Path> files = Files.find(folder, Integer.MAX_VALUE,
+                (path, attrs) -> attrs.isRegularFile() && path.getFileName().toString().endsWith(".dat"))) {
+            files.forEach(file -> readFile(runtime, file, report));
+        } catch (IOException | UncheckedIOException e) {
+            report.failures++;
+            report.errors.add(folder + ": " + e.getMessage());
         }
-        if (id.equals(Level.END.location())) {
-            return world.resolve("DIM1");
-        }
-        return world.resolve("dimensions").resolve(id.getNamespace()).resolve(id.getPath());
     }
 
     /** Parses {@code r.X.Z.mca}; returns null for anything else. */

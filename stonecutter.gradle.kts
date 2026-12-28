@@ -19,13 +19,4 @@ stonecutter parameters {
     swaps["minecraft"] = "\"${node.metadata.version}\";"
     constants["release"] = properties.get<String>("mod.id") != "template"
     dependencies["fapi"] = properties.getOrNull<String>("deps.fabric_api") ?: "0"
-
-    replacements {
-        string(current.parsed >= "1.21.11") {
-            replace("ResourceLocation", "Identifier")
-        }
-        string(current.parsed >= "26.1") {
-            replace("classTweaker v2 named", "classTweaker v2 official")
-        }
-    }
 }

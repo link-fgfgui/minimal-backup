@@ -1,3 +1,4 @@
+//? if <1.21.4 {
 package io.github.linkfgfgui.minimalbackup.client;
 
 import com.daqem.uilib.api.client.gui.component.IComponent;
@@ -16,6 +17,7 @@ import com.daqem.uilib.client.gui.text.Text;
 import com.mojang.authlib.GameProfile;
 import io.github.linkfgfgui.minimalbackup.engine.Snapshot;
 import io.github.linkfgfgui.minimalbackup.server.BackupService;
+import io.github.linkfgfgui.minimalbackup.server.PermissionsCompat;
 import io.github.linkfgfgui.minimalbackup.server.UiBridge;
 import io.github.linkfgfgui.minimalbackup.ui.BackupRequest;
 import io.github.linkfgfgui.minimalbackup.ui.BackupResponse;
@@ -138,7 +140,7 @@ public final class TimeTreeScreen extends AbstractScreen {
         addText(10, 8, this.title);
         configButton = addButton(getWidth() - 10 - 60, 6, 60,
                 Component.translatable("minimalbackup.config.title"),
-                () -> Minecraft.getInstance().setScreen(new ConfigScreen(this)));
+                () -> ClientScreens.open(new ConfigScreen(this)));
 
         int width = Math.min(getWidth() - TREE_X * 2, 480);
         int height = Math.max(96, getHeight() - TREE_Y - 52);
@@ -199,8 +201,7 @@ public final class TimeTreeScreen extends AbstractScreen {
     /** The client's synced vanilla permission level; the server re-checks it on every packet. */
     private static boolean canModify() {
         Minecraft client = Minecraft.getInstance();
-        return client.player != null
-                && client.player.hasPermissions(BackupService.REQUIRED_PERMISSION);
+        return client.player != null && PermissionsCompat.canManage(client.player);
     }
 
     /**
@@ -432,6 +433,14 @@ public final class TimeTreeScreen extends AbstractScreen {
             rebuildAll();
             return;
         }
+        if (action == BackupRequest.Action.RESTORE
+                && (isRestorePlanCode(response.code(), true, response.ok())
+                        || isRestorePlanCode(response.code(), false, response.ok()))) {
+            boolean changed = response.code().startsWith("plan-changed|");
+            setStatus(List.of());
+            openRestorePlanDialog(slot, response.code(), changed);
+            return;
+        }
         if (action == null) {
             setStatus(List.of(UiText.literal(response.message(), !response.ok())));
             return;
@@ -450,10 +459,42 @@ public final class TimeTreeScreen extends AbstractScreen {
         if (!canModify()) {
             return;
         }
-        String slot = selected;
+        request(new BackupRequest(BackupRequest.Action.RESTORE, selected, "", false));
+    }
+
+    private static boolean isRestorePlanCode(String code, boolean preview, boolean ok) {
+        if (code == null) {
+            return false;
+        }
+        return preview ? (ok && code.startsWith("preview|"))
+                : (!ok && code.startsWith("plan-changed|"));
+    }
+
+    private void openRestorePlanDialog(String slot, String code, boolean changed) {
+        String[] parts = code.split("\\|", 4);
+        String mode = parts.length > 1 ? parts[1] : "";
+        String token = parts.length > 2 ? parts[2] : "";
+        String reason = parts.length > 3 ? parts[3] : "";
+        Component body;
+        if ("IN_PROCESS".equals(mode)) {
+            body = Component.translatable("minimalbackup.ui.dialog.restore.message.in_process",
+                    label(slot));
+        } else if ("EXTERNAL".equals(mode)) {
+            body = reason.isEmpty()
+                    ? Component.translatable("minimalbackup.ui.dialog.restore.message.external",
+                            label(slot))
+                    : Component.translatable(
+                            "minimalbackup.ui.dialog.restore.message.external_fallback",
+                            label(slot), reason);
+        } else {
+            body = Component.translatable("minimalbackup.ui.dialog.restore.message", label(slot));
+        }
+        if (changed) {
+            body = Component.translatable("minimalbackup.ui.dialog.restore.changed", body);
+        }
         openDialog(Component.translatable("minimalbackup.ui.dialog.restore.title"),
-                Component.translatable("minimalbackup.ui.dialog.restore.message", label(slot)),
-                () -> request(new BackupRequest(BackupRequest.Action.RESTORE, slot, "", true)));
+                body,
+                () -> request(new BackupRequest(BackupRequest.Action.RESTORE, slot, token, true)));
     }
 
     private void askDelete() {
@@ -584,7 +625,7 @@ public final class TimeTreeScreen extends AbstractScreen {
 
     private void queue(Runnable action) {
         Minecraft.getInstance().execute(() -> {
-            if (Minecraft.getInstance().screen == this) {
+            if (ClientScreens.current() == this) {
                 action.run();
             }
         });
@@ -746,3 +787,4 @@ public final class TimeTreeScreen extends AbstractScreen {
         //?}
     }
 }
+//?}

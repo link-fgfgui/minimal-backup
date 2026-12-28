@@ -1,3 +1,4 @@
+//? if <1.21.4 {
 package io.github.linkfgfgui.minimalbackup.client;
 
 import com.mojang.blaze3d.platform.NativeImage;
@@ -180,3 +181,4 @@ final class SnapshotTooltip {
     private record Cover(ResourceLocation id, int width, int height) {
     }
 }
+//?}

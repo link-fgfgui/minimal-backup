@@ -1,11 +1,17 @@
 package io.github.linkfgfgui.minimalbackup.server;
 
 import io.github.linkfgfgui.minimalbackup.engine.Resolver;
-import java.io.File;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.OpenOption;
 import java.nio.file.Path;
 import java.util.function.Supplier;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.world.level.storage.LevelResource;
 
 /** Thin, exception-safe entry points used by mixins. */
 public final class BackupHooks {
@@ -60,10 +66,43 @@ public final class BackupHooks {
         return runtime == null ? Resolver.Result.passthrough() : runtime.resolveFile(file);
     }
 
-    public static Resolver.Result resolveData(File dataFolder, String name) {
-        BackupRuntime runtime = BackupRuntime.get();
-        return runtime == null ? Resolver.Result.passthrough()
-                : runtime.resolveData(dataFolder.getPath(), name);
+    public static String levelFileName() {
+        //? if >=26.1 {
+        /*return LevelResource.LEVEL_DATA_FILE.id();
+        *///?} else {
+        return LevelResource.LEVEL_DATA_FILE.getId();
+        //?}
+    }
+
+    //? if <1.21.4 {
+    /** File-based storage applies the vanilla legacy data version when the tag has none. */
+    public static CompoundTag updateSavedData(CompoundTag tag, com.mojang.datafixers.DataFixer fixer,
+            net.minecraft.util.datafix.DataFixTypes type) {
+        if (type == null) {
+            return tag;
+        }
+        int previous = net.minecraft.nbt.NbtUtils.getDataVersion(tag, 1343);
+        int current = net.minecraft.SharedConstants.getCurrentVersion().getDataVersion().getVersion();
+        return type.update(fixer, tag, previous, current);
+    }
+    //?}
+
+    public static boolean savedDataExists(Path file, LinkOption[] options) {
+        return switch (resolveFile(file).kind()) {
+            case PRESENT -> true;
+            case ABSENT -> false;
+            case PASSTHROUGH -> Files.exists(file, options);
+        };
+    }
+
+    /** Feed raw snapshot NBT through the vanilla decompression and datafix pipeline. */
+    public static InputStream openSavedData(Path file, OpenOption[] options) throws IOException {
+        Resolver.Result result = resolveFile(file);
+        return switch (result.kind()) {
+            case PRESENT -> new ByteArrayInputStream(result.data());
+            case ABSENT -> throw new NoSuchFileException(file.toString());
+            case PASSTHROUGH -> Files.newInputStream(file, options);
+        };
     }
 
     public static CompoundTag tag(Resolver.Result result) throws IOException {

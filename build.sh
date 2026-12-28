@@ -15,7 +15,7 @@ fi
 
 MAIN_OUT="$ROOT/build/classes"
 TEST_OUT="$ROOT/build/test-classes"
-rm -rf "$ROOT/build"
+rm -rf "$MAIN_OUT" "$TEST_OUT"
 mkdir -p "$MAIN_OUT" "$TEST_OUT"
 
 # The engine and the platform-neutral parts of the server package compile without Minecraft.
@@ -47,7 +47,7 @@ if grep -RInE 'net\.(minecraft|fabricmc|neoforged|minecraftforge)' \
     exit 1
 fi
 
-echo "[N1] four-node injection parity"
+echo "[N1] eight-node injection parity"
 "$ROOT/tests/test-node-parity.sh"
 
 echo "build ok"

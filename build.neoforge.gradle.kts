@@ -38,13 +38,24 @@ dependencies {
     implementation("com.github.luben:zstd-jni:${property("deps.zstd")}")
     "jarJar"("com.github.luben:zstd-jni:${property("deps.zstd")}")
 
-    // Optional client UI (not embedded): compile against the 1.21.1 UILib build.
-    val uilibVersion = sc.properties.get<String>("deps.uilib")
-    val architecturyVersion = sc.properties.get<String>("deps.architectury")
-    compileOnly("com.daqem.uilib:uilib-neoforge:$uilibVersion:neoforge")
-    compileOnly("dev.architectury:architectury-neoforge:$architecturyVersion")
-    uiRuntime("com.daqem.uilib:uilib-neoforge:$uilibVersion:neoforge")
-    uiRuntime("dev.architectury:architectury-neoforge:$architecturyVersion")
+    // Optional client UI (not embedded). 1.21.4 has no UILib build; 26.3 uses UILib 22.
+    val uilibVersion = sc.properties.getOrNull<String>("deps.uilib")
+    val architecturyVersion = sc.properties.getOrNull<String>("deps.architectury")
+    if (uilibVersion != null) {
+        // UILib 22 ships a single NeoForge jar; older builds publish the "neoforge" classifier.
+        val classifier = sc.properties.getOrNull<String>("deps.uilib_classifier")
+        val coordinate = if (classifier != null) {
+            "com.daqem.uilib:uilib-neoforge:$uilibVersion:$classifier"
+        } else {
+            "com.daqem.uilib:uilib-neoforge:$uilibVersion"
+        }
+        compileOnly(coordinate)
+        uiRuntime(coordinate)
+    }
+    if (architecturyVersion != null) {
+        compileOnly("dev.architectury:architectury-neoforge:$architecturyVersion")
+        uiRuntime("dev.architectury:architectury-neoforge:$architecturyVersion")
+    }
 }
 
 // Dev runs need UILib and Architectury in run/mods; production users install them separately.
@@ -90,7 +101,9 @@ neoForge {
 // FML only shows mod code the "legacy classpath" on NeoForge <= 1.21.8; the configuration
 // exists once neoForge.version is set, so the dependency has to be added after the block above.
 dependencies {
-    "additionalRuntimeClasspath"("com.github.luben:zstd-jni:${property("deps.zstd")}")
+    if (sc.current.parsed <= "1.21.8") {
+        "additionalRuntimeClasspath"("com.github.luben:zstd-jni:${property("deps.zstd")}")
+    }
 }
 
 java {
@@ -99,7 +112,6 @@ java {
     sourceCompatibility = requiredJava
 
     toolchain {
-        vendor = JvmVendorSpec.ADOPTIUM
         languageVersion = JavaLanguageVersion.of(requiredJava.majorVersion)
     }
 }
@@ -120,15 +132,20 @@ tasks {
             register("license", sc.properties["mod.license"])
             register("authors", sc.properties["mod.authors"])
             register("description", sc.properties["mod.description"])
+            register("mixin_config", sc.properties["mixin_config"])
+            register("uilib_range", sc.properties["mod.uilib_range"])
+            register("neo_version_range",
+                    sc.properties["deps.neo_version_range"])
         }
 
         filesMatching("META-INF/neoforge.mods.toml") { expand(props) }
 
         val mixinJava = "JAVA_${requiredJava.majorVersion}"
-        filesMatching("*.mixins.json") { expand("java" to mixinJava) }
-
-        exclude("fabric.mod.json", "*.ct", "*.classtweaker", "META-INF/mods.toml")
-        exclude("minimalbackup.fabric.mixins.json", "minimalbackup.empty.mixins.json")
+        filesMatching("*.mixins.json") {
+            if (name != props["mixin_config"] && name != props["mixin_config_extra"]) exclude()
+            else expand("java" to mixinJava, "refmap" to "")
+        }
+        exclude("fabric.mod.json", "META-INF/mods.toml")
     }
 
     named("createMinecraftArtifacts") {

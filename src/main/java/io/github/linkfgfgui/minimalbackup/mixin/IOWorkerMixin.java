@@ -3,6 +3,8 @@ package io.github.linkfgfgui.minimalbackup.mixin;
 import io.github.linkfgfgui.minimalbackup.engine.Log;
 import io.github.linkfgfgui.minimalbackup.engine.Resolver;
 import io.github.linkfgfgui.minimalbackup.server.BackupHooks;
+import io.github.linkfgfgui.minimalbackup.server.ChunkPosCompat;
+import io.github.linkfgfgui.minimalbackup.server.RegionFolder;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Optional;
@@ -20,19 +22,20 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(IOWorker.class)
-public abstract class IOWorkerMixin {
+public abstract class IOWorkerMixin implements RegionFolder {
     @Shadow
     @Final
     private RegionFileStorage storage;
 
-    private Path minimalbackup$folder() {
+    @Override
+    public Path minimalbackup$folder() {
         return ((RegionFileStorageAccess) (Object) this.storage).minimalbackup$folder();
     }
 
     @Inject(method = "loadAsync", at = @At("HEAD"), cancellable = true)
     private void minimalbackup$loadAsync(ChunkPos chunkPos,
             CallbackInfoReturnable<CompletableFuture<Optional<CompoundTag>>> cir) {
-        Resolver.Result result = BackupHooks.resolveChunk(minimalbackup$folder(), chunkPos.x, chunkPos.z);
+        Resolver.Result result = BackupHooks.resolveChunk(minimalbackup$folder(), ChunkPosCompat.x(chunkPos), ChunkPosCompat.z(chunkPos));
         switch (result.kind()) {
             case PRESENT -> {
                 try {
@@ -51,7 +54,7 @@ public abstract class IOWorkerMixin {
     @Inject(method = "scanChunk", at = @At("HEAD"), cancellable = true)
     private void minimalbackup$scanChunk(ChunkPos chunkPos, StreamTagVisitor visitor,
             CallbackInfoReturnable<CompletableFuture<Void>> cir) {
-        Resolver.Result result = BackupHooks.resolveChunk(minimalbackup$folder(), chunkPos.x, chunkPos.z);
+        Resolver.Result result = BackupHooks.resolveChunk(minimalbackup$folder(), ChunkPosCompat.x(chunkPos), ChunkPosCompat.z(chunkPos));
         switch (result.kind()) {
             case PRESENT -> {
                 try {

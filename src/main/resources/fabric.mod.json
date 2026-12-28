@@ -22,7 +22,6 @@
     "${mixin_config}",
     "${mixin_config_extra}"
   ],
-  "accessWidener": "minimalbackup.ct",
   "depends": {
     "fabricloader": ">=${loader}",
     "minecraft": "${minecraft}",

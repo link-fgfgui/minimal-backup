@@ -8,6 +8,7 @@ import io.github.linkfgfgui.minimalbackup.ui.BackupRequest;
 import io.github.linkfgfgui.minimalbackup.ui.BackupResponse;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraftforge.network.NetworkDirection;
 import net.minecraftforge.network.NetworkRegistry;
@@ -61,7 +62,8 @@ public final class ForgeNetwork {
                     BackupResponse response = request.action() == BackupRequest.Action.CREATE
                             ? BackupService.create(player.server, request.name(),
                                     BackupService.identity(player))
-                            : BackupService.handle(player.server, request);
+                            : BackupService.handle(player.server, request,
+                                    player.getUUID().toString());
                     CHANNEL.send(PacketDistributor.PLAYER.with(() -> player),
                             new BackupResponseMessage(response));
                 })
@@ -72,18 +74,35 @@ public final class ForgeNetwork {
                 .consumerMainThread((message, context) ->
                         UiBridge.acceptResponse(message.response()))
                 .add();
-        RestoreHandoff.handoff = (server, player, slot) -> {
-            if (!CHANNEL.isRemotePresent(player.connection.connection)) {
-                return false;
+        RestoreHandoff.handoff = new RestoreHandoff.Handoff() {
+            @Override
+            public boolean supportsHold(MinecraftServer server, ServerPlayer player) {
+                return player != null && player.connection != null
+                        && player.connection.connection != null
+                        && player.connection.connection.isConnected()
+                        && CHANNEL.isRemotePresent(player.connection.connection);
             }
-            CHANNEL.send(PacketDistributor.PLAYER.with(() -> player),
-                    new RestoreSignalPayload(slot));
-            return true;
+
+            @Override
+            public boolean sendSignal(MinecraftServer server, ServerPlayer player, String slot) {
+                if (!supportsHold(server, player)) {
+                    return false;
+                }
+                CHANNEL.send(PacketDistributor.PLAYER.with(() -> player),
+                        new RestoreSignalPayload(slot));
+                return true;
+            }
         };
     }
 
     /** Server entry: tell one held player that the replacement instance is ready. */
     public static void sendReady(ServerPlayer player, String slot) {
+        if (player == null || player.connection == null
+                || player.connection.connection == null
+                || !player.connection.connection.isConnected()
+                || !CHANNEL.isRemotePresent(player.connection.connection)) {
+            throw new IllegalStateException("restore ready channel not present for player");
+        }
         CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new RestoreReadyPayload(slot));
     }
 

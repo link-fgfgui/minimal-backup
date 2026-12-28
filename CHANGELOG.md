@@ -6,6 +6,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- 1.21.4 Fabric/NeoForge nodes, using the 1.21.4 `DimensionDataStorage` write hooks. UILib has
+  no 1.21.4 build, so this node keeps commands and chat but has no time-tree GUI.
+- 26.3 Fabric/NeoForge nodes, ported to `SavedDataStorage`, `ValueOutput` player data,
+  permission sets, the 26.3 render-state GUI API and UILib 22.1.0.
+
+### Fixed
+
+- Full baseline scans now use live region and SavedData folders and the game’s player data path.
+  Failed scans no longer write the completion marker.
+- SavedData snapshots preserve namespaces and remain readable after the disk file is removed.
+  The restore path applies the game’s data version upgrades.
+
 ### Changed
 
 - Architectury API is no longer declared as a prerequisite; UILib is the only optional client

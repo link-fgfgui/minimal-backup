@@ -34,7 +34,8 @@ public final class NetworkRegistration {
                     BackupResponse response = request.action() == BackupRequest.Action.CREATE
                             ? BackupService.create(player.getServer(), request.name(),
                                     BackupService.identity(player))
-                            : BackupService.handle(player.getServer(), request);
+                            : BackupService.handle(player.getServer(), request,
+                                    player.getUUID().toString());
                     context.reply(new BackupResponsePayload(response));
                 }));
         registrar.playToClient(BackupResponsePayload.TYPE, BackupResponsePayload.STREAM_CODEC,

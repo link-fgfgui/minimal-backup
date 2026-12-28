@@ -62,7 +62,8 @@ final class HookTestSupport {
     }
 
     static String marker(CompoundTag tag) {
-        return tag.getString("marker");
+        Object marker = tag.getString("marker");
+        return marker instanceof java.util.Optional<?> value ? (String) value.orElseThrow() : (String) marker;
     }
 
     static String text(byte[] data) throws Exception {

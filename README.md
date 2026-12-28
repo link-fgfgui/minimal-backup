@@ -6,6 +6,8 @@ A lightweight Minecraft backup mod that saves **per-chunk/file Zstd deltas** ins
 | :--- | :---: | :---: | :---: |
 | **1.20.1** | ✅ | ✅ | — |
 | **1.21.1** | ✅ | — | ✅ |
+| **1.21.4** | ✅ | — | ✅ |
+| **26.3** | ✅ | — | ✅ |
 
 > *Architecture details can be found in `docs/DESIGN_NOTES.md`.*
 
@@ -18,7 +20,7 @@ servers.
 * **Delta Storage (Space-First):** Tracks individual chunks and `.dat` files in append-only `.zpack` archives. The first block is a full copy; subsequent blocks are Zstd dictionary deltas. Untouched chunks take zero space.
 * **Fast, Copy-Free Restores:** Restoring does not unzip files beforehand. It intercepts game reads to serve snapshot data directly, falling through to disk for untouched data.
 * **In-Process Server Swap:** On dedicated servers, restoring boots a fresh server instance in the same JVM while holding player connections open with a heartbeat. Modded clients reconnect automatically. Integrated (single-player) servers use the same connection hold while the old server stops, then the client quietly reloads the world, so the vanilla "connection lost" screen never appears.
-* **Server-Side & Optional UI:** Vanilla clients can join freely. Modded clients can press **`F9`** (or `/backup ui` in single-player) for the visual **Time Tree**; it needs **UILib** (`0.3.6` on 1.20.1, `9.0.0` on 1.21.1). Without it the client shows a chat hint and `/backup` commands still work. Players below permission level 2 get a read-only tree: list and status are available, while create/restore/rename/delete/verify are disabled and the server rejects those requests. A second key binding, **unbound by default**, creates a snapshot immediately using the default timestamp title; bind it in the vanilla controls screen if you want one-key backups.
+* **Server-Side & Optional UI:** Vanilla clients can join freely. Modded clients can press **`F9`** (or `/backup ui` in single-player) for the visual **Time Tree**; it needs **UILib** (`0.3.6` on 1.20.1, `9.0.0` on 1.21.1, `22.1.0` on 26.3; UILib has no 1.21.4 build, so 1.21.4 is command/chat only). Without it the client shows a chat hint and `/backup` commands still work. Players below permission level 2 get a read-only tree: list and status are available, while create/restore/rename/delete/verify are disabled and the server rejects those requests. A second key binding, **unbound by default**, creates a snapshot immediately using the default timestamp title; bind it in the vanilla controls screen if you want one-key backups.
 
 ## Commands (Requires OP Level 2)
 
@@ -26,7 +28,7 @@ servers.
 /backup create [name]            # Create a manual snapshot
 /backup list                     # List snapshots
 /backup status                   # Show runtime & vault status
-/backup restore <slot> [confirm] # Checkpoint current state & restore to <slot>
+/backup restore <slot> [confirm] # Preview the restart plan, then confirm the restore
 /backup disarm                   # Cancel a pending restore
 /backup delete <slot>            # Soft-delete (tombstone) a snapshot
 /backup rename <slot> <name>     # Rename a snapshot
@@ -37,14 +39,19 @@ servers.
 /backup ui                       # Open client GUI
 ```
 
+When a restore requires an external restart, preview it with `/backup restore <slot>` and confirm the same slot within five minutes using the same account or console. If the plan changes or expires, review the new prompt before confirming again. A successful request arms the restore. It takes effect when the world reloads.
+
 ## Storage & Configuration
 
-* **Vault Path:** `<gameDir>/mbackups/<worldFolderName>/` (Stored outside `saves/`).
+* **Vault Path:** Default worlds use `<gameDir>/mbackups/<worldFolderName>/`. Worlds in custom universe directories use a path-derived suffix to separate identically named worlds.
+  * **Legacy vaults** without `vault.owner` can be reused automatically at the default location when the saved `world.state` fingerprint matches, no restore is pending, and the world name is unambiguous. Otherwise the mod refuses to load the vault.
+  * To bind a verified legacy vault at the default location, stop the server and back up the world and vault. Check the origin of the snapshots and any pending `restore.marker` first, since it can trigger a restore on the next start. Only after confirming ownership, create `minimalbackup_snapshots/vault.owner` in the vault with one UTF-8 line such as `worldDir=/srv/minecraft/world`, using the world's actual canonical absolute path. Leave existing ownership files intact.
   * *Note:* Deleting a world keeps its backups. Renaming a world folder starts a fresh backup vault.
 * **Configs:** `config/minimalbackup-server.toml` and `config/minimalbackup-client.toml`.
   * **Triggers:** Auto-backup on world unload (`triggerOnUnload=true`) or timer (`triggerOnInterval` + `intervalMinutes`).
   * **Retention & Compression:** Configure `retentionKeep`, `retentionMaxBytes`, and `zstdLevel`.
   * **Scope:** Enable `fullBaseline` to import untouched worlds, or `copyJson` to include `advancements/` and `stats/`.
+  * **Dedicated Server Restart Mode (`restore.restartMode`):** `AUTO` (default: in-process replacement when preflight succeeds, otherwise warns and falls back to normal shutdown), `IN_PROCESS` (refuse before arming if safe replacement is unavailable), or `EXTERNAL` (write `restore.marker` and stop normally without spawning a new JVM; automatic restart depends on your external supervisor or start script). Single-player and LAN worlds ignore this setting.
 
 ## Limitations (Non-Goals)
 
@@ -65,10 +72,13 @@ java -cp <mod.jar> engine.cli.Main heal     <gameDir> <worldKey>              # 
 
 ## Building & Publishing
 
+Run Gradle 9.8.0 on JDK 25. The build selects Java 17, 21 or 25 for each target.
+
 `zstd-jni` is bundled automatically; players do not need to install it.
 
 ```bash
-# Build (replace node with 1.20.1-fabric, 1.20.1-forge, 1.21.1-fabric, or 1.21.1-neoforge)
+# Build (replace node with 1.20.1-fabric, 1.20.1-forge, 1.21.1-fabric, 1.21.1-neoforge,
+# 1.21.4-fabric, 1.21.4-neoforge, 26.3-fabric, or 26.3-neoforge)
 ./gradlew :1.21.1-neoforge:buildAndCollect   # Output: build/libs/<version>/
 
 # Publish to Modrinth / CurseForge (requires MODRINTH_TOKEN / CURSEFORGE_TOKEN)
@@ -77,7 +87,7 @@ java -cp <mod.jar> engine.cli.Main heal     <gameDir> <worldKey>              # 
 ```
 
 Pushing a `v*` tag runs `.github/workflows/release.yml`: it checks that the tag equals
-`v` + `mod.version`, builds all four nodes, runs the test suites and uploads the jars to
+`v` + `mod.version`, builds all eight nodes, runs the test suites and uploads the jars to
 CurseForge. The workflow reads the `CURSEFORGE_TOKEN` secret and the
 `CURSEFORGE_PROJECT_ID` repository variable.
 
@@ -149,10 +159,10 @@ this repository and are no longer maintained; their measurements are kept only a
 
 ```bash
 ./build.sh                       # engine + node parity: javac -Werror + E0-E15 + H0/H1
-./tests/test-node-parity.sh      # every capture mixin exists on all four nodes with the same hooks
+./tests/test-node-parity.sh      # every capture mixin exists on all eight nodes with the same hooks
 ./tests/test-package.sh          # packaged jars: Forge refmap, Fabric loader floors, mixin configs
 ./tests/test-hooks.sh            # hook layer against a real Minecraft artifact: H3-H9
-./tests/test-config-parity.sh    # all four spec builders come from ConfigSchema
+./tests/test-config-parity.sh    # all eight spec builders come from ConfigSchema
 ```
 
 All test scripts live in `tests/`; see `tests/README.md` for prerequisites.

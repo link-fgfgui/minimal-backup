@@ -1,3 +1,4 @@
+//? if <26.1 {
 package io.github.linkfgfgui.minimalbackup.client;
 
 import net.minecraft.resources.ResourceLocation;
@@ -15,3 +16,4 @@ final class ClientCompat {
         //?}
     }
 }
+//?}

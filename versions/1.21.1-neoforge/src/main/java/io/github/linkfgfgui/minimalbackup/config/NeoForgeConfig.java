@@ -44,10 +44,17 @@ public final class NeoForgeConfig {
                 case LONG -> builder.defineInRange(option.key(),
                         ((Number) option.defaultValue()).longValue(),
                         (long) option.min(), (long) option.max());
+                case ENUM -> defineEnum(builder, option.key(), (Enum<?>) option.defaultValue());
             };
             VALUES.put(option.key(), value);
         }
         return builder.build();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <E extends Enum<E>> ModConfigSpec.EnumValue<E> defineEnum(
+            ModConfigSpec.Builder builder, String key, Enum<?> defaultValue) {
+        return builder.defineEnum(key, (E) defaultValue);
     }
 
     /** Copies the loaded spec values into {@link ConfigHolder} and refreshes the engine. */

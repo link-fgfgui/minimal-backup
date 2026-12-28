@@ -25,8 +25,18 @@ public final class HookTestMain {
         System.out.println("[PASS] H7 RestoreBranch");
         TestJsonWiring.run(gameDir);
         System.out.println("[PASS] H8 JsonWiring");
+        TestSavedData.run(gameDir);
+        System.out.println("[PASS] SavedData paths and overlay");
         TestPermission.run();
         System.out.println("[PASS] H9 Permission");
+        TestRestoreTransaction.run(gameDir);
+        System.out.println("[PASS] P0 RestoreTransaction");
+        TestRestartContextAndVault.run(gameDir);
+        System.out.println("[PASS] P1 RestartContextAndVault");
+        TestRestartLifecycle.run();
+        System.out.println("[PASS] RestartLifecycle");
+        TestRestoreStrategy.run();
+        System.out.println("[PASS] P2 RestoreStrategy");
         System.out.println("HOOK TESTS PASSED in " + ((System.nanoTime() - start) / 1_000_000L) + " ms");
     }
 }

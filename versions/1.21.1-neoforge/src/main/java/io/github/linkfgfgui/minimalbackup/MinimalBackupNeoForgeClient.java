@@ -1,5 +1,6 @@
 package io.github.linkfgfgui.minimalbackup;
 
+import io.github.linkfgfgui.minimalbackup.client.ChatCompat;
 import io.github.linkfgfgui.minimalbackup.client.ClientOptions;
 import io.github.linkfgfgui.minimalbackup.client.ClientTasks;
 import io.github.linkfgfgui.minimalbackup.client.QuickBackup;
@@ -79,8 +80,8 @@ public final class MinimalBackupNeoForgeClient {
             return;
         }
         if (!UI_LIB) {
-            client.player.displayClientMessage(
-                    Component.translatable("minimalbackup.ui.no_uilib"), false);
+            ChatCompat.send(client.player,
+                    Component.translatable("minimalbackup.ui.no_uilib"));
             return;
         }
         client.setScreen(TreeUi.create());

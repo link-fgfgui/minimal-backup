@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Uploads the four node jars to Modrinth and CurseForge.
+# Uploads the configured node jars to Modrinth and CurseForge.
 #
-#   ./build.sh            # produces build/libs/<version>/<id>-<loader>-<version>+<mc>.jar
+#   Gradle buildAndCollect # produces build/libs/<version>/<id>-<loader>-<version>+<mc>.jar
 #   ./publish.sh --dry-run
 #   MODRINTH_TOKEN=... MODRINTH_PROJECT_ID=... ./publish.sh
 #
@@ -179,13 +179,14 @@ JSON
 }
 
 status=0
-for node in 1.21.1-neoforge 1.21.1-fabric 1.20.1-forge 1.20.1-fabric; do
+source tests/nodes.sh
+for node in "${NODES[@]}"; do
     mc="${node%%-*}"
     loader="${node##*-}"
     jar="build/libs/$VERSION/$MOD_ID-$loader-$VERSION+$mc.jar"
     echo "$node"
     if [ ! -f "$jar" ]; then
-        echo "  missing $jar (run ./build.sh first)" >&2
+        echo "  missing $jar (run the Gradle buildAndCollect task first)" >&2
         status=1
         continue
     fi

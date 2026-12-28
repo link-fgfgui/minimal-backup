@@ -19,7 +19,7 @@ public abstract class LevelStorageSourceMixin {
     private static void minimalbackup$readLevelData(Path path, CallbackInfoReturnable<CompoundTag> cir)
             throws IOException {
         if (path == null || path.getFileName() == null
-                || !"level.dat".equals(path.getFileName().toString())) {
+                || !BackupHooks.levelFileName().equals(path.getFileName().toString())) {
             return;
         }
         if (BackupRuntime.get() == null) {

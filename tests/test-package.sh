@@ -1,61 +1,54 @@
 #!/usr/bin/env bash
-# Packaging checks for the two release blockers found in real (non-dev) installs:
-#  - Forge runs with SRG names, so its mixin config must name the generated refmap.
-#  - The Fabric loader floor must match the node's ecosystem (1.20.1 cannot have >=0.19).
-set -u
+# Verify every configured release jar, including its actual loader metadata and mixin classes.
+set -euo pipefail
 cd "$(dirname "$0")/.."
-fail=0
+source tests/nodes.sh
+python3 - "${NODES[@]}" <<'PY'
+import json
+from pathlib import Path
+import sys
+import tomllib
+from zipfile import ZipFile
 
-forge=$(ls build/libs/*/minimalbackup-forge-*.jar 2>/dev/null | grep -v -- '-sources' | head -1)
-if [ -n "$forge" ]; then
-    if ! unzip -p "$forge" minimalbackup.mixins.json | grep -q '"refmap": "minimalbackup.refmap.json"'; then
-        echo "FAIL $forge: mixin config does not name the refmap"
-        fail=1
-    fi
-    if ! unzip -l "$forge" | grep -q 'minimalbackup.refmap.json'; then
-        echo "FAIL $forge: refmap file missing"
-        fail=1
-    fi
-fi
+props = tomllib.loads(Path("stonecutter.properties.toml").read_text())
+mod = props["mod"]
+version = mod["version"]
+for node in sys.argv[1:]:
+    mc, loader = node.rsplit("-", 1)
+    config = props[loader][mc]
+    jar = Path("build/libs") / version / f"{mod['id']}-{loader}-{version}+{mc}.jar"
+    with ZipFile(jar) as archive:
+        names = set(archive.namelist())
 
-for jar in build/libs/*/minimalbackup-fabric-*.jar; do
-    [ -f "$jar" ] || continue
-    case "$jar" in *sources*) continue;; esac
-    floor=$(unzip -p "$jar" fabric.mod.json | python3 -c '
-import json, sys, re
-dep = json.load(sys.stdin)["depends"]["fabricloader"]
-print(re.sub(r"[^0-9.]", "", dep))
-')
-    case "$jar" in
-        *1.20.1*) want=0.15 ;;
-        *)        want=0.16 ;;
-    esac
-    if [ "$floor" != "$want" ]; then
-        echo "FAIL $jar: fabricloader floor is '$floor', expected '$want'"
-        fail=1
-    fi
-    configs=$(unzip -p "$jar" fabric.mod.json | sed -n 's/.*"mixins":\[\([^]]*\)\].*/\1/p')
-    for cfg in minimalbackup.mixins.json minimalbackup.1211.mixins.json; do
-        if echo "$configs" | grep -q "$cfg"; then
-            if ! unzip -l "$jar" | grep -q "$cfg"; then
-                echo "FAIL $jar: references $cfg but does not contain it"
-                fail=1
-            fi
-        fi
-    done
-done
+        def check(ok, message):
+            if not ok:
+                raise SystemExit(f"FAIL {jar}: {message}")
 
-for jar in build/libs/*/minimalbackup-forge-*.jar build/libs/*/minimalbackup-neoforge-*.jar; do
-    [ -f "$jar" ] || continue
-    case "$jar" in *sources*) continue;; esac
-    if unzip -l "$jar" | grep -q 'minimalbackup.fabric.mixins.json'; then
-        echo "FAIL $jar: ships a Fabric-only mixin config"
-        fail=1
-    fi
-done
-
-if [ "$fail" -ne 0 ]; then
-    echo "PACKAGE CHECKS FAILED"
-    exit 1
-fi
-echo "PACKAGE CHECKS OK"
+        if loader == "fabric":
+            meta = json.loads(archive.read("fabric.mod.json"))
+            floor = ".".join(config["deps"]["fabric_loader"].split(".")[:2])
+            check(meta["depends"]["fabricloader"] == ">=" + floor, "wrong Fabric loader floor")
+            configs = meta["mixins"]
+            check(configs == [config["mixin_config"], config["mixin_config_extra"]], "wrong mixin list")
+            if "accessWidener" in meta:
+                check(meta["accessWidener"] in names, "missing access widener")
+        else:
+            check("minimalbackup.fabric.mixins.json" not in names, "ships Fabric-only config")
+            if loader == "neoforge":
+                meta = tomllib.loads(archive.read("META-INF/neoforge.mods.toml").decode())
+                configs = [entry["config"] for entry in meta["mixins"]]
+                check(configs == [config["mixin_config"]], "wrong NeoForge mixin list")
+            else:
+                manifest = archive.read("META-INF/MANIFEST.MF").decode().splitlines()
+                configs = next(line.split(": ", 1)[1] for line in manifest
+                               if line.startswith("MixinConfigs: ")).split(",")
+        for name in configs:
+            mixins = json.loads(archive.read(name))
+            if loader == "forge":
+                check(mixins.get("refmap") in names, "missing Forge refmap")
+            for side in ("mixins", "client", "server"):
+                for cls in mixins.get(side, []):
+                    path = (mixins["package"] + "." + cls).replace(".", "/") + ".class"
+                    check(path in names, f"{name} references missing {path}")
+        print(f"PASS {node}")
+PY

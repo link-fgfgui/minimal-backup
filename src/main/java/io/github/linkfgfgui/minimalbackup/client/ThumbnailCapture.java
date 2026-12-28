@@ -26,7 +26,7 @@ public final class ThumbnailCapture {
     private static void request(String slot, Path snapshotRoot) {
         Minecraft client = Minecraft.getInstance();
         client.execute(() -> {
-            if (client.screen != null) {
+            if (ClientScreens.current() != null) {
                 // The GUI is open. The world is still rendered beneath it, but only until the
                 // screen draws; capture at the start of the next screen frame instead of
                 // closing the screen just for the cover.
@@ -52,10 +52,21 @@ public final class ThumbnailCapture {
 
     private static void write(String slot, Path snapshotRoot) {
         Minecraft client = Minecraft.getInstance();
+        //? if >=26.1 {
+        /*Screenshot.takeScreenshot(client.gameRenderer.mainRenderTarget(), image -> {
+            if (image != null) {
+                save(slot, snapshotRoot, image);
+            }
+        });
+        *///?} else {
         NativeImage image = Screenshot.takeScreenshot(client.getMainRenderTarget());
-        if (image == null) {
-            return;
+        if (image != null) {
+            save(slot, snapshotRoot, image);
         }
+        //?}
+    }
+
+    private static void save(String slot, Path snapshotRoot, NativeImage image) {
         try {
             Path dir = snapshotRoot.resolve("thumbnails");
             Files.createDirectories(dir);

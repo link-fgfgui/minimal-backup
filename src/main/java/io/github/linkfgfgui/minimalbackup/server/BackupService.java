@@ -1,6 +1,7 @@
 package io.github.linkfgfgui.minimalbackup.server;
 
 import io.github.linkfgfgui.minimalbackup.config.ConfigHolder;
+import io.github.linkfgfgui.minimalbackup.config.RestartMode;
 import io.github.linkfgfgui.minimalbackup.engine.Compactor;
 import io.github.linkfgfgui.minimalbackup.engine.Log;
 import io.github.linkfgfgui.minimalbackup.engine.Snapshot;
@@ -12,6 +13,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import net.minecraft.network.Connection;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
@@ -27,6 +31,15 @@ public final class BackupService {
     public static final int REQUIRED_PERMISSION = 2;
     public static final String PERMISSION_MESSAGE =
             "Minimal Backup: permission level " + REQUIRED_PERMISSION + " required";
+    private static final long CONFIRM_TTL_MILLIS = 5L * 60_000L;
+    private static final Map<String, PendingConfirm> PENDING_CONFIRMS = new ConcurrentHashMap<>();
+
+    private record PendingConfirm(String slot, String token, long expiresAt) {
+    }
+
+    static void clearPendingConfirmsForTest() {
+        PENDING_CONFIRMS.clear();
+    }
 
     private BackupService() {
     }
@@ -43,7 +56,7 @@ public final class BackupService {
      * whether to disconnect.
      */
     public static boolean isAllowed(ServerPlayer player, BackupRequest.Action action) {
-        if (isReadOnly(action) || (player != null && player.hasPermissions(REQUIRED_PERMISSION))) {
+        if (isReadOnly(action) || (player != null && PermissionsCompat.canManage(player))) {
             return true;
         }
         Log.LOGGER.warn("minimalbackup: denied {} for {} ({})", action,
@@ -53,10 +66,16 @@ public final class BackupService {
     }
 
     public static BackupResponse handle(MinecraftServer server, BackupRequest request) {
+        return handle(server, request, "");
+    }
+
+    public static BackupResponse handle(MinecraftServer server, BackupRequest request,
+                                        String actorKey) {
         return switch (request.action()) {
             case LIST -> list(server);
             case CREATE -> create(server, request.name(), "");
-            case RESTORE -> restore(server, request.slot(), request.confirm());
+            case RESTORE -> restore(server, request.slot(), request.confirm(), request.name(),
+                    actorKey);
             case DELETE -> delete(server, request.slot());
             case RENAME -> rename(server, request.slot(), request.name());
             case VERIFY -> verify(server, request.slot());
@@ -99,57 +118,494 @@ public final class BackupService {
         }
     }
 
+    /** Injectable collaboration layer for {@link #restore(RestoreGateway, String, boolean)}. */
+    interface RestoreGateway<P> {
+        boolean isSingleplayer();
+
+        boolean isSingleplayerOwner(P player);
+
+        boolean hasRestarter();
+
+        /**
+         * Returns {@code null} when in-process restart preflight succeeds, or a human-readable
+         * reason why in-process replacement cannot run safely.
+         */
+        String preflightInProcessReason();
+
+        boolean isRestoreActive() throws IOException;
+
+        void validateBeforeFlush(String slot) throws IOException;
+
+        void saveEverything();
+
+        Snapshot prepareRestore(String slot) throws IOException;
+
+        List<P> players();
+
+        boolean isConnected(P player);
+
+        boolean supportsHold(P player);
+
+        boolean sendSignal(P player, String slot);
+
+        void disconnect(P player, Component reason);
+
+        boolean scheduleRestart();
+
+        boolean hold(List<P> players, String slot);
+
+        void closeHold();
+
+        void haltServer();
+    }
+
     public static BackupResponse restore(MinecraftServer server, String slot, boolean confirm) {
-        if (!confirm) {
-            return BackupResponse.ok("Run restore " + slot + " confirm to roll back; "
-                    + "the current state is checkpointed first.");
-        }
+        return restore(server, slot, confirm, "", "");
+    }
+
+    public static BackupResponse restore(MinecraftServer server, String slot, boolean confirm,
+                                         String expectedPlanToken, String actorKey) {
+        // Scope confirmations to one server lifetime, including the actor-less local API.
+        String actor = System.identityHashCode(server) + ":" + (actorKey == null ? "" : actorKey);
+        return restore(new ServerRestoreGateway(server), slot, confirm, expectedPlanToken, actor);
+    }
+
+    static <P> BackupResponse restore(RestoreGateway<P> gateway, String slot, boolean confirm) {
+        return restore(gateway, slot, confirm, "", "");
+    }
+
+    static <P> BackupResponse restore(RestoreGateway<P> gateway, String slot, boolean confirm,
+                                      String expectedPlanToken, String actorKey) {
         if (!ConfigHolder.values().bool("restore.restoreMarker")) {
             return BackupResponse.fail("marker-disabled",
                     "Restore requires restore.restoreMarker=true: the world is reloaded");
         }
+        if (RestoreSwap.swapping) {
+            return BackupResponse.fail("restore-in-progress",
+                    "A restore is already in progress");
+        }
+
+        // Phase A preflight: resolve the effective restart strategy before flushing or arming.
+        RestorePlan plan;
         try {
-            // D3: flush queued writes before the pre-restore checkpoint.
-            server.saveEverything(true, true, true);
-            BackupRuntime runtime = runtime(server);
-            Snapshot target = runtime.prepareRestore(slot);
-            List<ServerPlayer> players = new ArrayList<>(server.getPlayerList().getPlayers());
-            boolean restarting = !server.isSingleplayer() && RestoreHandoff.restart(server);
-            for (ServerPlayer player : players) {
-                if (!RestoreHandoff.signal(server, player, target.slot())
-                        && !server.isSingleplayer() && !restarting) {
-                    player.connection.disconnect(Component.translatable(
-                            "minimalbackup.restore.reconnect"));
-                }
+            if (gateway.isRestoreActive()) {
+                return BackupResponse.fail("restore-in-progress",
+                        "A restore is already armed and waiting for restart");
             }
-            // Single player keeps the local connection open across the stop the same way the
-            // dedicated restart does. The client stays in the world (heartbeats keep the channel
-            // alive), reloads the world once the old server thread is gone, then closes the held
-            // connection itself. Without the hold the server shutdown closes the channel and the
-            // client shows the vanilla "connection lost" screen.
-            if (server.isSingleplayer() || restarting) {
-                // A published single-player world has LAN guests; only the host has an integrated
-                // server to reopen, so only the host's connection is held across the stop.
-                List<ServerPlayer> held = players;
-                if (server.isSingleplayer()) {
-                    held = new ArrayList<>();
-                    for (ServerPlayer player : players) {
-                        if (server.isSingleplayerOwner(player.getGameProfile())) {
-                            held.add(player);
+            gateway.validateBeforeFlush(slot);
+            plan = resolvePlan(gateway, slot);
+        } catch (PlanRejectedException rejected) {
+            return BackupResponse.fail(rejected.code, rejected.getMessage());
+        } catch (IOException | RuntimeException e) {
+            return BackupResponse.fail("restore", "Restore failed: " + e.getMessage());
+        }
+
+        String actor = actorKey == null ? "" : actorKey;
+        if (!confirm) {
+            rememberConfirm(actor, plan);
+            return new BackupResponse(true, plan.previewCode(), plan.describeForPrompt(), List.of());
+        }
+
+        // Re-check strategy consistency between confirmation and execution.
+        boolean gui = expectedPlanToken != null && !expectedPlanToken.isEmpty();
+        PendingConfirm pending = takeConfirm(actor, slot);
+        if ((gui && !expectedPlanToken.equals(plan.token()))
+                || (pending != null && !pending.token().equals(plan.token()))) {
+            rememberConfirm(actor, plan);
+            return new BackupResponse(false, plan.changedCode(),
+                    "Restart strategy changed since confirmation. " + plan.describeForPrompt(),
+                    List.of());
+        }
+        if (pending == null && plan.requiresManualStart()) {
+            rememberConfirm(actor, plan);
+            return new BackupResponse(false, gui ? plan.changedCode() : "confirm-required",
+                    "External restart needs a fresh confirmation. " + plan.describeForPrompt(),
+                    List.of());
+        }
+
+        if (RestoreSwap.swapping || !RestoreSwap.tryBeginRestore()) {
+            return BackupResponse.fail("restore-in-progress",
+                    "A restore is already in progress");
+        }
+        try {
+            // Phase A/B: flush, checkpoint, and atomically arm markers. Any failure keeps the
+            // old server live and writable without scheduling a restart.
+            Snapshot target;
+            try {
+                if (gateway.isRestoreActive()) {
+                    return BackupResponse.fail("restore-in-progress",
+                            "A restore is already armed and waiting for restart");
+                }
+                gateway.validateBeforeFlush(slot);
+                // D3: flush queued writes before the pre-restore checkpoint.
+                gateway.saveEverything();
+                target = gateway.prepareRestore(slot);
+            } catch (IOException | RuntimeException e) {
+                return BackupResponse.fail("restore", "Restore failed: " + e.getMessage());
+            }
+
+            // Phase C: markers are committed and writes are suppressed. Notification, hold, and
+            // restart scheduling are best-effort; halting the old server is mandatory.
+            boolean restarting = false;
+            try {
+                List<P> players = safePlayers(gateway);
+                List<P> held = new ArrayList<>();
+                Component reconnect = RestoreHandoff.reconnectMessage();
+                switch (plan.effectiveMode()) {
+                    case LOCAL_RELOAD -> {
+                        // Single player keeps only the host's local connection open across the
+                        // stop. LAN guests cannot reopen the integrated server.
+                        for (P player : players) {
+                            try {
+                                if (player == null || !safeIsConnected(gateway, player)) {
+                                    continue;
+                                }
+                                if (gateway.isSingleplayerOwner(player)) {
+                                    if (safeSupportsHold(gateway, player)
+                                            && safeSendSignal(gateway, player, target.slot())
+                                            && safeIsConnected(gateway, player)) {
+                                        held.add(player);
+                                    }
+                                } else {
+                                    safeDisconnect(gateway, player, reconnect);
+                                }
+                            } catch (RuntimeException e) {
+                                Log.LOGGER.warn("restore: failed handling local/LAN player: {}",
+                                        e.toString());
+                            }
+                        }
+                        if (!held.isEmpty()) {
+                            try {
+                                gateway.hold(held, target.slot());
+                            } catch (RuntimeException e) {
+                                Log.LOGGER.warn("restore: failed to hold singleplayer connection: {}",
+                                        e.toString());
+                                safeCloseHold(gateway);
+                            }
+                        }
+                    }
+                    case IN_PROCESS -> {
+                        for (P player : players) {
+                            try {
+                                if (player == null || !safeIsConnected(gateway, player)) {
+                                    continue;
+                                }
+                                boolean signaled = safeSupportsHold(gateway, player)
+                                        && safeSendSignal(gateway, player, target.slot());
+                                if (signaled && safeIsConnected(gateway, player)) {
+                                    held.add(player);
+                                } else if (!signaled) {
+                                    safeDisconnect(gateway, player, reconnect);
+                                }
+                            } catch (RuntimeException e) {
+                                Log.LOGGER.warn("restore: failed handling player during handoff: {}",
+                                        e.toString());
+                                safeDisconnect(gateway, player, reconnect);
+                            }
+                        }
+                        try {
+                            restarting = gateway.scheduleRestart();
+                        } catch (RuntimeException e) {
+                            Log.LOGGER.error("restore: cannot schedule restart after arming {}: {}",
+                                    target.slot(), e.toString());
+                            restarting = false;
+                        }
+                        if (restarting) {
+                            if (!held.isEmpty()) {
+                                try {
+                                    if (!gateway.hold(held, target.slot())) {
+                                        disconnectAll(gateway, held, reconnect);
+                                    }
+                                } catch (RuntimeException e) {
+                                    Log.LOGGER.error("restore: hold failed after scheduling restart: {}",
+                                            e.toString());
+                                    safeCloseHold(gateway);
+                                    disconnectAll(gateway, held, reconnect);
+                                }
+                            }
+                        } else {
+                            disconnectAll(gateway, held, reconnect);
+                        }
+                    }
+                    case EXTERNAL -> {
+                        // External restarts cannot hold connections across JVM processes. Send
+                        // Signal to capable clients so they reuse RestoreReconnect's retry loop
+                        // after disconnect, and disconnect everyone cleanly with fallback text.
+                        Log.LOGGER.info("restore: armed {} with mode=EXTERNAL; stopping normally. "
+                                + "Automatic restart depends on the external supervisor/script.",
+                                target.slot());
+                        for (P player : players) {
+                            try {
+                                if (player == null || !safeIsConnected(gateway, player)) {
+                                    continue;
+                                }
+                                if (safeSupportsHold(gateway, player)) {
+                                    safeSendSignal(gateway, player, target.slot());
+                                }
+                                safeDisconnect(gateway, player, reconnect);
+                            } catch (RuntimeException e) {
+                                Log.LOGGER.warn("restore: external notify/disconnect failed: {}",
+                                        e.toString());
+                                safeDisconnect(gateway, player, reconnect);
+                            }
                         }
                     }
                 }
-                RestoreHold.hold(server, held, target.slot());
+            } catch (RuntimeException e) {
+                Log.LOGGER.error("restore: post-arm error for {}; halting server anyway: {}",
+                        target.slot(), e.toString());
+            } finally {
+                try {
+                    gateway.haltServer();
+                } catch (Throwable t) {
+                    Log.LOGGER.error("restore: failed to halt server after arming {}: {}",
+                            target.slot(), t.toString());
+                }
             }
+            if (plan.effectiveMode() == RestorePlan.EffectiveMode.IN_PROCESS && !restarting) {
+                String message = "Armed " + target.slot() + " but restart scheduling failed. "
+                        + "Start the server manually to finish restoring the snapshot.";
+                Log.LOGGER.error("{}", message);
+                return new BackupResponse(true, "armed|EXTERNAL", message, List.of());
+            }
+            return new BackupResponse(true, plan.armedCode(), plan.describeArmedMessage(), List.of());
+        } finally {
+            RestoreSwap.endRestore();
+        }
+    }
+
+    private static <P> RestorePlan resolvePlan(RestoreGateway<P> gateway, String slot) {
+        if (gateway.isSingleplayer()) {
+            return RestorePlan.of(slot, ConfigHolder.values().restartMode(),
+                    RestorePlan.EffectiveMode.LOCAL_RELOAD, false, "");
+        }
+        RestartMode configured = ConfigHolder.values().restartMode();
+        if (configured == RestartMode.EXTERNAL) {
+            return RestorePlan.of(slot, configured, RestorePlan.EffectiveMode.EXTERNAL, true, "");
+        }
+        String reason = null;
+        if (!gateway.hasRestarter()) {
+            reason = "in-process restarter is not available on this platform";
+        } else {
+            try {
+                reason = gateway.preflightInProcessReason();
+            } catch (RuntimeException e) {
+                reason = e.getMessage() == null ? e.toString() : e.getMessage();
+            }
+        }
+        if (reason != null && !reason.isBlank()) {
+            if (configured == RestartMode.IN_PROCESS) {
+                throw new PlanRejectedException("in-process-unavailable",
+                        "Cannot restore with restore.restartMode=IN_PROCESS: " + reason);
+            }
+            return RestorePlan.of(slot, configured, RestorePlan.EffectiveMode.EXTERNAL, true,
+                    reason);
+        }
+        return RestorePlan.of(slot, configured, RestorePlan.EffectiveMode.IN_PROCESS, false, "");
+    }
+
+    private static final class PlanRejectedException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        final String code;
+
+        PlanRejectedException(String code, String message) {
+            super(message);
+            this.code = code;
+        }
+    }
+
+    private static void rememberConfirm(String actor, RestorePlan plan) {
+        if (actor.isEmpty()) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (PENDING_CONFIRMS.size() > 64) {
+            PENDING_CONFIRMS.entrySet().removeIf(entry -> entry.getValue().expiresAt() <= now);
+        }
+        PENDING_CONFIRMS.put(actor, new PendingConfirm(plan.slot(), plan.token(),
+                now + CONFIRM_TTL_MILLIS));
+    }
+
+    private static PendingConfirm takeConfirm(String actor, String slot) {
+        PendingConfirm pending = PENDING_CONFIRMS.remove(actor);
+        return pending != null && pending.expiresAt() > System.currentTimeMillis()
+                && pending.slot().equals(slot) ? pending : null;
+    }
+
+    private static <P> List<P> safePlayers(RestoreGateway<P> gateway) {
+        try {
+            List<P> players = gateway.players();
+            return players == null ? List.of() : new ArrayList<>(players);
+        } catch (RuntimeException e) {
+            Log.LOGGER.warn("restore: cannot read player list: {}", e.toString());
+            return List.of();
+        }
+    }
+
+    private static <P> boolean safeIsConnected(RestoreGateway<P> gateway, P player) {
+        try {
+            return gateway.isConnected(player);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private static <P> boolean safeSupportsHold(RestoreGateway<P> gateway, P player) {
+        try {
+            return gateway.supportsHold(player);
+        } catch (RuntimeException e) {
+            Log.LOGGER.warn("restore: capability check failed: {}", e.toString());
+            return false;
+        }
+    }
+
+    private static <P> boolean safeSendSignal(RestoreGateway<P> gateway, P player, String slot) {
+        try {
+            return gateway.sendSignal(player, slot);
+        } catch (RuntimeException e) {
+            Log.LOGGER.warn("restore: signal failed: {}", e.toString());
+            return false;
+        }
+    }
+
+    private static <P> void safeDisconnect(RestoreGateway<P> gateway, P player, Component reason) {
+        try {
+            gateway.disconnect(player, reason);
+        } catch (RuntimeException e) {
+            Log.LOGGER.warn("restore: disconnect failed: {}", e.toString());
+        }
+    }
+
+    private static <P> void disconnectAll(RestoreGateway<P> gateway, List<P> players,
+                                          Component reason) {
+        for (P player : players) {
+            safeDisconnect(gateway, player, reason);
+        }
+    }
+
+    private static <P> void safeCloseHold(RestoreGateway<P> gateway) {
+        try {
+            gateway.closeHold();
+        } catch (RuntimeException e) {
+            Log.LOGGER.warn("restore: closeHold failed: {}", e.toString());
+        }
+    }
+
+    private static final class ServerRestoreGateway implements RestoreGateway<ServerPlayer> {
+        private final MinecraftServer server;
+        // Each request has its own gateway. Only the confirmed request's capture is scheduled.
+        private ServerRestartContext restartContext;
+
+        private ServerRestoreGateway(MinecraftServer server) {
+            this.server = server;
+        }
+
+        @Override
+        public boolean isSingleplayer() {
+            return server.isSingleplayer();
+        }
+
+        @Override
+        public boolean isSingleplayerOwner(ServerPlayer player) {
+            //? if >=26.1 {
+            /*return server.isSingleplayerOwner(player.nameAndId());
+            *///?} else {
+            return server.isSingleplayerOwner(player.getGameProfile());
+            //?}
+        }
+
+        @Override
+        public boolean hasRestarter() {
+            return RestoreHandoff.hasRestarter();
+        }
+
+        @Override
+        public String preflightInProcessReason() {
+            if (server.isSingleplayer()) {
+                return null;
+            }
+            try {
+                restartContext = ServerRestartCoordinator.validateAndCapture(server);
+                return null;
+            } catch (IOException | RuntimeException e) {
+                return e.getMessage() == null ? e.toString() : e.getMessage();
+            }
+        }
+
+        @Override
+        public boolean isRestoreActive() throws IOException {
+            BackupRuntime rt = runtime(server);
+            return rt.isRestoring() && rt.armedSlot() != null;
+        }
+
+        @Override
+        public void validateBeforeFlush(String slot) throws IOException {
+            runtime(server).validateRestoreTarget(slot);
+        }
+
+        @Override
+        public void saveEverything() {
+            server.saveEverything(true, true, true);
+        }
+
+        @Override
+        public Snapshot prepareRestore(String slot) throws IOException {
+            return runtime(server).prepareRestore(slot);
+        }
+
+        @Override
+        public List<ServerPlayer> players() {
+            return new ArrayList<>(server.getPlayerList().getPlayers());
+        }
+
+        @Override
+        public boolean isConnected(ServerPlayer player) {
+            if (player == null || player.connection == null) {
+                return false;
+            }
+            var getter = RestoreHold.connectionGetter;
+            if (getter == null) {
+                return true;
+            }
+            Connection connection = getter.apply(player);
+            return connection != null && connection.isConnected();
+        }
+
+        @Override
+        public boolean supportsHold(ServerPlayer player) {
+            return RestoreHandoff.supportsHold(server, player);
+        }
+
+        @Override
+        public boolean sendSignal(ServerPlayer player, String slot) {
+            return RestoreHandoff.sendSignal(server, player, slot);
+        }
+
+        @Override
+        public void disconnect(ServerPlayer player, Component reason) {
+            if (player != null && player.connection != null) {
+                player.connection.disconnect(reason);
+            }
+        }
+
+        @Override
+        public boolean scheduleRestart() {
+            return RestoreHandoff.restart(server, restartContext);
+        }
+
+        @Override
+        public boolean hold(List<ServerPlayer> players, String slot) {
+            return RestoreHold.hold(server, players, slot);
+        }
+
+        @Override
+        public void closeHold() {
+            RestoreHold.close();
+        }
+
+        @Override
+        public void haltServer() {
             server.halt(false);
-            String message = restarting
-                    ? "; the server is restarting and the clients will reconnect."
-                    : server.isSingleplayer()
-                            ? "; the world is reloading."
-                            : "; the server is stopping. Re-enter the world to load the snapshot.";
-            return BackupResponse.ok("Armed " + target.slot() + message);
-        } catch (IOException | RuntimeException e) {
-            return BackupResponse.fail("restore", "Restore failed: " + e.getMessage());
         }
     }
 

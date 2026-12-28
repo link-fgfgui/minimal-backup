@@ -9,6 +9,7 @@ import io.github.linkfgfgui.minimalbackup.network.ForgeNetwork;
 import io.github.linkfgfgui.minimalbackup.server.BackupRuntime;
 import io.github.linkfgfgui.minimalbackup.server.RestoreHandoff;
 import io.github.linkfgfgui.minimalbackup.server.RestoreHold;
+import io.github.linkfgfgui.minimalbackup.server.ServerRestartCoordinator;
 import java.io.IOException;
 import net.minecraft.network.protocol.game.ClientboundKeepAlivePacket;
 import net.minecraft.world.level.storage.LevelResource;
@@ -70,13 +71,13 @@ public final class MinimalBackupForge {
         if (!runtime.completeRestore(event.getServer())) {
             Log.LOGGER.error("restore failed the integrity gate; stopping to keep the old world");
             RestoreHold.close();
-            ForgeRestart.started();
+            ServerRestartCoordinator.onServerStarted(event.getServer());
             event.getServer().halt(false);
             return;
         }
         runtime.maybeFullBaseline(event.getServer());
         Log.LOGGER.info("backup runtime ready: {}", runtime.statusText());
-        ForgeRestart.started();
+        ServerRestartCoordinator.onServerStarted(event.getServer());
         RestoreHold.ready();
     }
 
@@ -98,6 +99,7 @@ public final class MinimalBackupForge {
     }
 
     private void onServerStopped(ServerStoppedEvent event) {
+        ServerRestartCoordinator.onServerStopped(event.getServer());
         BackupRuntime runtime = BackupRuntime.get();
         if (runtime != null) {
             runtime.onServerStopped();

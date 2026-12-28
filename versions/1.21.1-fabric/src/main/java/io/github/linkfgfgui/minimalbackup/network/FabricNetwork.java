@@ -1,5 +1,6 @@
 package io.github.linkfgfgui.minimalbackup.network;
 
+import io.github.linkfgfgui.minimalbackup.mixin.ServerCommonPacketListenerAccess;
 import io.github.linkfgfgui.minimalbackup.server.BackupService;
 import io.github.linkfgfgui.minimalbackup.server.RestoreHandoff;
 import io.github.linkfgfgui.minimalbackup.server.UiBridge;
@@ -8,7 +9,9 @@ import io.github.linkfgfgui.minimalbackup.ui.BackupResponse;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.minecraft.network.Connection;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 
 /**
@@ -41,12 +44,31 @@ public final class FabricNetwork {
                     BackupResponse response = request.action() == BackupRequest.Action.CREATE
                             ? BackupService.create(player.getServer(), request.name(),
                                     BackupService.identity(player))
-                            : BackupService.handle(player.getServer(), request);
+                            : BackupService.handle(player.getServer(), request,
+                                    player.getUUID().toString());
                     ServerPlayNetworking.send(player, new BackupResponsePayload(response));
                 }));
-        RestoreHandoff.handoff = (server, player, slot) -> {
-            ServerPlayNetworking.send(player, new RestoreSignalPayload(slot));
-            return true;
+        RestoreHandoff.handoff = new RestoreHandoff.Handoff() {
+            @Override
+            public boolean supportsHold(MinecraftServer server, ServerPlayer player) {
+                if (player == null || player.connection == null) {
+                    return false;
+                }
+                Connection conn = ((ServerCommonPacketListenerAccess) player.connection)
+                        .minimalbackup$connection();
+                return conn != null && conn.isConnected()
+                        && ServerPlayNetworking.canSend(player, RestoreSignalPayload.TYPE)
+                        && ServerPlayNetworking.canSend(player, RestoreReadyPayload.TYPE);
+            }
+
+            @Override
+            public boolean sendSignal(MinecraftServer server, ServerPlayer player, String slot) {
+                if (!supportsHold(server, player)) {
+                    return false;
+                }
+                ServerPlayNetworking.send(player, new RestoreSignalPayload(slot));
+                return true;
+            }
         };
     }
 

@@ -40,6 +40,14 @@ public final class TestProtocol {
             check(back.snapshots().get(0).name().equals("名字"), "unicode name");
         }
 
+        for (String mode : List.of("EXTERNAL", "IN_PROCESS", "LOCAL_RELOAD")) {
+            BackupResponse armed = new BackupResponse(true, "armed|" + mode, "", List.of());
+            UiText.Line line = UiText.lines(BackupRequest.Action.RESTORE, "S2", armed).get(0);
+            String suffix = mode.equals("LOCAL_RELOAD") ? "local" : mode.toLowerCase(java.util.Locale.ROOT);
+            check(line.key().equals("minimalbackup.ui.line.restore." + suffix)
+                    && line.args().equals(List.of("S2")), "armed mode " + mode);
+        }
+
         boolean rejected = false;
         try {
             new BackupRequest(BackupRequest.Action.CREATE, "", "bad\nname", false);

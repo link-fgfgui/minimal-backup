@@ -1,3 +1,4 @@
+//? if <1.21.4 {
 package io.github.linkfgfgui.minimalbackup.client;
 
 import com.daqem.uilib.client.gui.component.AbstractComponent;
@@ -55,3 +56,4 @@ final class TreeButton extends AbstractComponent<TreeButton> {
                 (getHeight() - font.lineHeight) / 2 + 1, color, false);
     }
 }
+//?}

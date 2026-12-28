@@ -33,12 +33,29 @@ final class TestVaultPaths {
         TestSupport.check(VaultPaths.isExcluded("sub/session.lock"), "nested session.lock");
         TestSupport.check(VaultPaths.isExcluded("level.dat_old"), "level.dat_old");
         TestSupport.check(VaultPaths.isExcluded("restore.marker"), "restore.marker");
+        TestSupport.check(VaultPaths.isExcluded("vault.owner"), "vault.owner");
         TestSupport.check(VaultPaths.isExcluded("x.mb-tmp"), "mb-tmp");
         TestSupport.check(VaultPaths.isExcluded("x.zpack.tmp"), "zpack tmp");
         TestSupport.check(VaultPaths.isExcluded("mbackups/World/x"), "vault path");
         TestSupport.check(VaultPaths.isExcluded("minimalbackup_snapshots/index.properties"), "snapshot root");
         TestSupport.check(!VaultPaths.isExcluded("level.dat"), "level.dat kept");
         TestSupport.check(!VaultPaths.isExcluded("region/r.0.0.mca"), "region kept");
+
+        // Scoped vault keys for same leaf name under distinct --universe paths.
+        String scopedA1 = VaultPaths.scopedWorldKey("Same", game.resolve("uni-a/Same"));
+        String scopedA2 = VaultPaths.scopedWorldKey("Same", game.resolve("uni-a/Same"));
+        String scopedB = VaultPaths.scopedWorldKey("Same", game.resolve("uni-b/Same"));
+        String scopedSpace = VaultPaths.scopedWorldKey("my world", game.resolve("my universe/my world"));
+        TestSupport.eq(scopedA1, scopedA2, "scopedWorldKey deterministic");
+        TestSupport.check(!scopedA1.equals(scopedB), "distinct universe yields distinct key");
+        TestSupport.check(scopedA1.startsWith("Same__"), "scoped key keeps leaf prefix");
+        TestSupport.check(scopedSpace.startsWith("my world__"), "scoped key preserves spaces");
+        TestSupport.check(VaultPaths.isDefaultWorldLocation(game, game.resolve("World")),
+                "gameDir/World is default");
+        TestSupport.check(VaultPaths.isDefaultWorldLocation(game, game.resolve("saves/World")),
+                "gameDir/saves/World is default");
+        TestSupport.check(!VaultPaths.isDefaultWorldLocation(game, game.resolve("uni-a/World")),
+                "custom universe is non-default");
 
         TestSupport.check(VaultPaths.isValidSnapshotName("S0"), "S0 valid");
         TestSupport.check(VaultPaths.isValidSnapshotName("snap-1_a"), "dash underscore valid");

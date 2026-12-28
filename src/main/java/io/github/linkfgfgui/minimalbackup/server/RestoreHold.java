@@ -2,20 +2,23 @@ package io.github.linkfgfgui.minimalbackup.server;
 
 import io.github.linkfgfgui.minimalbackup.engine.Log;
 import java.lang.reflect.Proxy;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import net.minecraft.network.Connection;
 import net.minecraft.network.PacketListener;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ServerGamePacketListener;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.network.protocol.game.ServerGamePacketListener;
 
 /**
  * Keeps the player connections alive while the server instance is replaced.
@@ -28,10 +31,9 @@ import net.minecraft.network.protocol.game.ServerGamePacketListener;
  * the client then closes its end quietly and reopens the world, so {@link #release()} is used
  * instead of {@link #ready()}.
  *
- * <p>The loaders install the version-specific pieces: {@link #connectionGetter} (how to reach the
- * connection from a player), {@link #listenerSetter} (accessor for the listener field),
- * {@link #heartbeatSender} (keep-alive packet class differs per version) and
- * {@link #readySender} (the restore-ready payload).
+ * <p>Each hold call creates a separate {@link HoldBatch} identified by a monotonic session id so
+ * delayed closes from an earlier round can never tear down connections held by a newer round.
+ * Failures on one connection are isolated to that connection.
  */
 public final class RestoreHold {
     private static final Log.Logger LOG = Log.LOGGER;
@@ -46,21 +48,54 @@ public final class RestoreHold {
     /** Loaders whose transport is player-based (Forge SimpleChannel) send the ready packet here. */
     public static volatile BiConsumer<ServerPlayer, String> readyPlayerSender;
 
-    private static final List<Connection> held = new CopyOnWriteArrayList<>();
-    private static final List<ServerPlayer> heldPlayers = new CopyOnWriteArrayList<>();
-    private static volatile ScheduledExecutorService heartbeat;
-    private static volatile boolean holding;
-    private static volatile String slot = "";
+    private static final AtomicLong NEXT_SESSION = new AtomicLong();
+    private static final Object STATE_LOCK = new Object();
+    private static volatile HoldBatch currentBatch;
+
+    /** Abstraction over one held connection so fault-isolation tests can inject fakes. */
+    interface HoldTarget {
+        String label();
+
+        boolean isConnected();
+
+        void takeOver();
+
+        void sendHeartbeat();
+
+        void sendReady(String slot);
+
+        void disconnect(Component reason);
+    }
+
+    private static final class HoldBatch {
+        final long sessionId;
+        final String slot;
+        final CopyOnWriteArrayList<HoldTarget> targets;
+        final long closeDelayMillis;
+        volatile ScheduledExecutorService heartbeat;
+        final AtomicBoolean readySent = new AtomicBoolean();
+        final AtomicBoolean closed = new AtomicBoolean();
+
+        HoldBatch(long sessionId, String slot, CopyOnWriteArrayList<HoldTarget> targets,
+                  long closeDelayMillis) {
+            this.sessionId = sessionId;
+            this.slot = slot;
+            this.targets = targets;
+            this.closeDelayMillis = closeDelayMillis;
+        }
+    }
 
     private RestoreHold() {
     }
 
     public static boolean holding() {
-        return holding;
+        HoldBatch batch = currentBatch;
+        return batch != null && !batch.closed.get() && !batch.readySent.get();
     }
 
     public static String slot() {
-        return slot;
+        HoldBatch batch = currentBatch;
+        return batch == null ? "" : batch.slot;
     }
 
     /**
@@ -70,83 +105,111 @@ public final class RestoreHold {
     public static boolean hold(MinecraftServer server, List<ServerPlayer> players, String target) {
         Function<ServerPlayer, Connection> getter = connectionGetter;
         BiConsumer<Connection, PacketListener> setter = listenerSetter;
-        if (holding || getter == null || setter == null || players.isEmpty()) {
+        if (getter == null || setter == null || players == null || players.isEmpty()) {
             return false;
         }
-        holding = true;
-        slot = target;
-        held.clear();
-        heldPlayers.clear();
+        List<HoldTarget> targets = new ArrayList<>(players.size());
         for (ServerPlayer player : players) {
-            Connection connection = getter.apply(player);
-            if (connection == null || !connection.isConnected()) {
+            if (player == null) {
                 continue;
             }
-            setter.accept(connection, drain());
-            held.add(connection);
-            heldPlayers.add(player);
-            server.getPlayerList().remove(player);
+            targets.add(playerTarget(server, player, getter, setter));
         }
-        if (held.isEmpty()) {
-            holding = false;
-            return false;
+        return holdTargets(targets, target, HEARTBEAT_SECONDS * 1000L, CLOSE_DELAY_MILLIS);
+    }
+
+    static boolean holdTargets(List<HoldTarget> candidates, String target,
+                               long heartbeatIntervalMillis, long closeDelayMillis) {
+        synchronized (STATE_LOCK) {
+            HoldBatch existing = currentBatch;
+            if (existing != null) {
+                if (!existing.readySent.get() && !existing.closed.get()) {
+                    return false;
+                }
+                closeBatch(existing);
+            }
+            if (candidates == null || candidates.isEmpty()) {
+                return false;
+            }
+            CopyOnWriteArrayList<HoldTarget> active = new CopyOnWriteArrayList<>();
+            for (HoldTarget candidate : candidates) {
+                try {
+                    if (candidate == null || !candidate.isConnected()) {
+                        continue;
+                    }
+                    candidate.takeOver();
+                    if (candidate.isConnected()) {
+                        active.add(candidate);
+                    } else {
+                        safeDisconnect(candidate);
+                    }
+                } catch (RuntimeException e) {
+                    LOG.warn("restore hold: cannot hold {}: {}",
+                            safeLabel(candidate), e.toString());
+                    safeDisconnect(candidate);
+                }
+            }
+            if (active.isEmpty()) {
+                return false;
+            }
+            long sessionId = NEXT_SESSION.incrementAndGet();
+            HoldBatch batch = new HoldBatch(sessionId, target == null ? "" : target,
+                    active, Math.max(0L, closeDelayMillis));
+            ScheduledExecutorService beats = Executors.newSingleThreadScheduledExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "minimalbackup restore heartbeat-" + sessionId);
+                thread.setDaemon(true);
+                return thread;
+            });
+            batch.heartbeat = beats;
+            currentBatch = batch;
+            beats.scheduleAtFixedRate(() -> beat(batch), 0L,
+                    Math.max(1L, heartbeatIntervalMillis), TimeUnit.MILLISECONDS);
+            LOG.info("restore hold: session={} keeping {} connection(s) alive for {}",
+                    sessionId, active.size(), batch.slot);
+            return true;
         }
-        ScheduledExecutorService beats = Executors.newSingleThreadScheduledExecutor(runnable -> {
-            Thread thread = new Thread(runnable, "minimalbackup restore heartbeat");
-            thread.setDaemon(true);
-            return thread;
-        });
-        beats.scheduleAtFixedRate(RestoreHold::beat, 0L, HEARTBEAT_SECONDS, TimeUnit.SECONDS);
-        heartbeat = beats;
-        LOG.info("restore hold: keeping {} connection(s) alive for {}", held.size(), target);
-        return true;
     }
 
     /** New server thread: the snapshot is loaded, tell the held clients to reconnect. */
     public static void ready() {
-        Consumer<Connection> sender = readySender;
-        BiConsumer<ServerPlayer, String> playerSender = readyPlayerSender;
-        if (!holding) {
+        HoldBatch batch = currentBatch;
+        if (batch == null || batch.closed.get() || !batch.readySent.compareAndSet(false, true)) {
             return;
         }
-        if (playerSender != null) {
-            for (ServerPlayer player : heldPlayers) {
-                playerSender.accept(player, slot);
-            }
-        } else if (sender != null) {
-            for (Connection connection : held) {
-                if (connection.isConnected()) {
-                    sender.accept(connection);
+        int sent = 0;
+        for (HoldTarget target : batch.targets) {
+            try {
+                if (!target.isConnected()) {
+                    batch.targets.remove(target);
+                    continue;
                 }
+                target.sendReady(batch.slot);
+                sent++;
+            } catch (RuntimeException e) {
+                LOG.warn("restore hold: session={} ready failed for {}: {}",
+                        batch.sessionId, safeLabel(target), e.toString());
+                batch.targets.remove(target);
+                safeDisconnect(target);
             }
-        } else {
-            close();
-            return;
         }
-        LOG.info("restore hold: sent the reconnect signal to {} connection(s)", held.size());
+        LOG.info("restore hold: session={} sent the reconnect signal to {} connection(s)",
+                batch.sessionId, sent);
+        long delay = batch.closeDelayMillis;
         Thread closer = new Thread(() -> {
             try {
-                Thread.sleep(CLOSE_DELAY_MILLIS);
+                Thread.sleep(delay);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
-            close();
-        }, "minimalbackup restore close");
+            closeBatch(batch);
+        }, "minimalbackup restore close-" + batch.sessionId);
         closer.setDaemon(true);
         closer.start();
     }
 
-    /** Drops the held connections without telling the clients (failure path). */
+    /** Drops the currently held connections without telling the clients (failure path). */
     public static void close() {
-        List<Connection> connections = List.copyOf(held);
-        release();
-        for (Connection connection : connections) {
-            try {
-                connection.disconnect(Component.translatable("minimalbackup.restore.reconnect"));
-            } catch (RuntimeException e) {
-                LOG.warn("restore hold: cannot close a connection: {}", e.toString());
-            }
-        }
+        closeBatch(currentBatch);
     }
 
     /**
@@ -157,26 +220,144 @@ public final class RestoreHold {
      * "connection lost" screen.
      */
     public static void release() {
-        ScheduledExecutorService beats = heartbeat;
-        heartbeat = null;
+        HoldBatch batch;
+        synchronized (STATE_LOCK) {
+            batch = currentBatch;
+            currentBatch = null;
+        }
+        if (batch != null && batch.closed.compareAndSet(false, true)) {
+            ScheduledExecutorService beats = batch.heartbeat;
+            batch.heartbeat = null;
+            if (beats != null) {
+                beats.shutdownNow();
+            }
+            batch.targets.clear();
+        }
+    }
+
+    private static void closeBatch(HoldBatch batch) {
+        if (batch == null || !batch.closed.compareAndSet(false, true)) {
+            return;
+        }
+        ScheduledExecutorService beats = batch.heartbeat;
+        batch.heartbeat = null;
         if (beats != null) {
             beats.shutdownNow();
         }
-        held.clear();
-        heldPlayers.clear();
-        holding = false;
-        slot = "";
+        List<HoldTarget> remaining = List.copyOf(batch.targets);
+        batch.targets.clear();
+        synchronized (STATE_LOCK) {
+            if (currentBatch == batch) {
+                currentBatch = null;
+            }
+        }
+        for (HoldTarget target : remaining) {
+            safeDisconnect(target);
+        }
     }
 
-    private static void beat() {
-        Consumer<Connection> sender = heartbeatSender;
-        if (sender == null) {
+    private static void beat(HoldBatch batch) {
+        try {
+            if (batch.closed.get()) {
+                return;
+            }
+            for (HoldTarget target : batch.targets) {
+                try {
+                    if (!target.isConnected()) {
+                        batch.targets.remove(target);
+                        continue;
+                    }
+                    target.sendHeartbeat();
+                } catch (RuntimeException e) {
+                    LOG.warn("restore hold: session={} heartbeat failed for {}: {}",
+                            batch.sessionId, safeLabel(target), e.toString());
+                    batch.targets.remove(target);
+                    safeDisconnect(target);
+                }
+            }
+        } catch (Throwable t) {
+            // Never let an uncaught error cancel ScheduledExecutorService.scheduleAtFixedRate.
+            LOG.warn("restore hold: session={} heartbeat cycle error: {}",
+                    batch.sessionId, t.toString());
+        }
+    }
+
+    private static HoldTarget playerTarget(MinecraftServer server, ServerPlayer player,
+                                           Function<ServerPlayer, Connection> getter,
+                                           BiConsumer<Connection, PacketListener> setter) {
+        Connection initial = getter.apply(player);
+        return new HoldTarget() {
+            private final Connection connection = initial;
+
+            @Override
+            public String label() {
+                try {
+                    return player.getName().getString();
+                } catch (RuntimeException e) {
+                    return "<unknown>";
+                }
+            }
+
+            @Override
+            public boolean isConnected() {
+                return connection != null && connection.isConnected();
+            }
+
+            @Override
+            public void takeOver() {
+                setter.accept(connection, drain());
+                server.getPlayerList().remove(player);
+            }
+
+            @Override
+            public void sendHeartbeat() {
+                Consumer<Connection> sender = heartbeatSender;
+                if (sender != null) {
+                    sender.accept(connection);
+                }
+            }
+
+            @Override
+            public void sendReady(String readySlot) {
+                BiConsumer<ServerPlayer, String> playerSender = readyPlayerSender;
+                Consumer<Connection> sender = readySender;
+                if (playerSender != null) {
+                    playerSender.accept(player, readySlot);
+                } else if (sender != null) {
+                    sender.accept(connection);
+                } else {
+                    throw new IllegalStateException("no ready sender installed");
+                }
+            }
+
+            @Override
+            public void disconnect(Component reason) {
+                if (connection != null) {
+                    connection.disconnect(reason);
+                }
+            }
+        };
+    }
+
+    private static void safeDisconnect(HoldTarget target) {
+        if (target == null) {
             return;
         }
-        for (Connection connection : held) {
-            if (connection.isConnected()) {
-                sender.accept(connection);
-            }
+        try {
+            target.disconnect(RestoreHandoff.reconnectMessage());
+        } catch (RuntimeException e) {
+            LOG.warn("restore hold: cannot close {}: {}", safeLabel(target), e.toString());
+        }
+    }
+
+    private static String safeLabel(HoldTarget target) {
+        if (target == null) {
+            return "<null>";
+        }
+        try {
+            return target.label();
+        } catch (RuntimeException e) {
+            return "<unknown>";
         }
     }
 

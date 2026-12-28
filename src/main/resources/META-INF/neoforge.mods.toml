@@ -12,7 +12,7 @@ description = "${description}"
 logoFile = "assets/${id}/icon.png"
 
 [[mixins]]
-config = "minimalbackup.1211.mixins.json"
+config = "${mixin_config}"
 
 [[dependencies.${id}]]
 modId = "minecraft"
@@ -24,7 +24,7 @@ side = "BOTH"
 [[dependencies.${id}]]
 modId = "neoforge"
 type = "required"
-versionRange = "[21.1,)"
+versionRange = "${neo_version_range}"
 ordering = "NONE"
 side = "BOTH"
 
@@ -32,6 +32,6 @@ side = "BOTH"
 [[dependencies.${id}]]
 modId = "uilib"
 type = "optional"
-versionRange = "[9.0.0,)"
+versionRange = "${uilib_range}"
 ordering = "AFTER"
 side = "CLIENT"
