@@ -3,6 +3,7 @@ package io.github.linkfgfgui.minimalbackup;
 import fuzs.forgeconfigapiport.fabric.api.neoforge.v4.NeoForgeConfigRegistry;
 import fuzs.forgeconfigapiport.fabric.api.neoforge.v4.NeoForgeModConfigEvents;
 import io.github.linkfgfgui.minimalbackup.config.ConfigHolder;
+import io.github.linkfgfgui.minimalbackup.config.ConfigMigration;
 import io.github.linkfgfgui.minimalbackup.config.NeoForgeConfig;
 import io.github.linkfgfgui.minimalbackup.engine.Log;
 import io.github.linkfgfgui.minimalbackup.network.FabricNetwork;
@@ -22,6 +23,7 @@ public final class MinimalBackupFabric implements ModInitializer {
     @Override
     public void onInitialize() {
         MinimalBackup.init(FabricLoader.getInstance().getGameDir());
+        ConfigMigration.inspectBeforeRegister(MinimalBackup.gameDir(), ConfigHolder.values());
         ConfigHolder.refresher(NeoForgeConfig::reload);
         NeoForgeConfigRegistry.INSTANCE.register(MinimalBackup.MOD_ID, ModConfig.Type.SERVER,
                 NeoForgeConfig.SERVER);

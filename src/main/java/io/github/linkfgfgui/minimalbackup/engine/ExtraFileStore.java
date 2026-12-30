@@ -72,6 +72,10 @@ public final class ExtraFileStore {
         }
     }
 
+    public interface RestoreOpHook {
+        void beforeOp(int index, ExtraFileTransaction.Op op) throws IOException;
+    }
+
     public static final class Plan implements AutoCloseable {
         private final Coverage coverage;
         private final ExtraFilePolicy policy;
@@ -82,10 +86,13 @@ public final class ExtraFileStore {
         private final long physicalBytes;
         private final boolean changed;
         private final ExtraFileScanner.Report scan;
+        private final ExtraFileTracker tracker;
+        private final Set<String> publishedHashes;
 
         private Plan(Coverage coverage, ExtraFilePolicy policy, Map<String, Entry> entries,
                      Map<String, Path> stagedObjects, Path staging, long logicalBytes,
-                     long physicalBytes, boolean changed, ExtraFileScanner.Report scan) {
+                     long physicalBytes, boolean changed, ExtraFileScanner.Report scan,
+                     ExtraFileTracker tracker, Set<String> publishedHashes) {
             this.coverage = coverage;
             this.policy = policy;
             this.entries = Collections.unmodifiableMap(new LinkedHashMap<>(entries));
@@ -95,9 +102,13 @@ public final class ExtraFileStore {
             this.physicalBytes = physicalBytes;
             this.changed = changed;
             this.scan = scan;
+            this.tracker = tracker;
+            this.publishedHashes = publishedHashes == null
+                    ? Set.of() : Collections.unmodifiableSet(new LinkedHashSet<>(publishedHashes));
         }
 
         public Coverage coverage() { return coverage; }
+        public ExtraFilePolicy policy() { return policy; }
         public boolean changed() { return changed; }
         public long logicalBytes() { return logicalBytes; }
         public long physicalBytes() { return physicalBytes; }
@@ -118,22 +129,46 @@ public final class ExtraFileStore {
     public static Plan prepare(Path worldDir, Path snapshotRoot, String parentSlot,
                                int parentGeneration, boolean enabled, ExtraFilePolicy policy,
                                int level) throws IOException {
+        return prepare(worldDir, snapshotRoot, parentSlot, parentGeneration, enabled, policy,
+                level, null);
+    }
+
+    /**
+     * Freeze a stable full inventory (or OFF state) using an optional incremental
+     * {@link ExtraFileTracker} to avoid re-reading clean files on no-change checkpoints.
+     */
+    public static Plan prepare(Path worldDir, Path snapshotRoot, String parentSlot,
+                               int parentGeneration, boolean enabled, ExtraFilePolicy policy,
+                               int level, ExtraFileTracker tracker) throws IOException {
         if (worldDir == null || snapshotRoot == null || policy == null) {
             throw new IllegalArgumentException("null extra-file checkpoint input");
         }
-        Manifest parent = parentSlot == null || parentSlot.isEmpty()
-                ? null : read(snapshotRoot, parentSlot, parentGeneration);
         if (!enabled) {
+            Manifest parent = parentSlot == null || parentSlot.isEmpty()
+                    ? null : read(snapshotRoot, parentSlot, parentGeneration);
             return new Plan(Coverage.OFF, policy, Map.of(), Map.of(), null, 0L, 0L,
-                    parent == null || parent.coverage() != Coverage.OFF, null);
+                    parent == null || parent.coverage() != Coverage.OFF, null, null, Set.of());
+        }
+        Manifest parent = null;
+        if (parentSlot != null && !parentSlot.isEmpty()) {
+            Path mp = manifestPath(snapshotRoot, parentSlot);
+            if (tracker != null) {
+                parent = tracker.cachedManifest(mp, parentSlot, parentGeneration);
+            }
+            if (parent == null) {
+                parent = read(snapshotRoot, parentSlot, parentGeneration);
+                if (tracker != null && parent.coverage() == Coverage.FULL) {
+                    tracker.rememberManifest(mp, parent);
+                }
+            }
+        }
+        if (tracker != null && tracker.matches(worldDir, policy)) {
+            return prepareIncremental(worldDir, snapshotRoot, parent, policy, level, tracker);
         }
 
         ExtraFileScanner.Report scan = ExtraFileScanner.scan(worldDir, policy);
         Path stagingParent = snapshotRoot.resolve(EXTRA_DIR).resolve("staging");
-        ensureSafeDirectory(snapshotRoot, stagingParent);
-        Path staging = stagingParent
-                .resolve(UUID.randomUUID().toString());
-        ensureSafeDirectory(snapshotRoot, staging);
+        Path staging = null;
         Map<String, Entry> entries = new LinkedHashMap<>();
         Map<String, Path> stagedObjects = new LinkedHashMap<>();
         long logical = 0L;
@@ -141,26 +176,33 @@ public final class ExtraFileStore {
         int number = 0;
         try {
             for (ExtraFileScanner.Entry scanned : scan.entries()) {
-                Path raw = staging.resolve("raw-" + number);
-                Capture capture = freeze(scanned, raw);
+                Capture capture = freezeAdaptive(scanned.source(), scanned.path(), stagingParent,
+                        staging, number);
+                if (capture.stagingCreated != null) {
+                    staging = capture.stagingCreated;
+                }
                 String hash = capture.hash;
                 Entry old = parent != null && parent.coverage() == Coverage.FULL
                         ? parent.entries().get(scanned.path()) : null;
                 Path object = objectPath(snapshotRoot, hash);
-                ensureSafeDirectory(snapshotRoot, object.getParent());
                 long compressedLength;
                 if (old != null && old.length() == capture.length && old.sha256().equals(hash)
                         && Files.isRegularFile(object, LinkOption.NOFOLLOW_LINKS)) {
                     compressedLength = Files.size(object);
-                    Files.deleteIfExists(raw);
+                    capture.cleanupRaw();
                 } else if (Files.isRegularFile(object, LinkOption.NOFOLLOW_LINKS)) {
                     verifyObject(snapshotRoot, object, capture.length, hash);
                     compressedLength = Files.size(object);
-                    Files.deleteIfExists(raw);
+                    capture.cleanupRaw();
                 } else {
+                    if (staging == null) {
+                        ensureSafeDirectory(snapshotRoot, stagingParent);
+                        staging = stagingParent.resolve(UUID.randomUUID().toString());
+                        ensureSafeDirectory(snapshotRoot, staging);
+                    }
                     Path compressed = staging.resolve("object-" + number + ".zst");
-                    compress(raw, compressed, level);
-                    Files.deleteIfExists(raw);
+                    compressCapture(capture, compressed, level);
+                    capture.cleanupRaw();
                     compressedLength = Files.size(compressed);
                     stagedObjects.put(hash, compressed);
                     physical += compressedLength;
@@ -175,9 +217,145 @@ public final class ExtraFileStore {
                     && parent.excludes().equals(policy.excludes())
                     && sameEntries(parent.entries(), entries);
             return new Plan(Coverage.FULL, policy, entries, stagedObjects, staging, logical,
-                    physical, !same, scan);
+                    physical, !same, scan, null, Set.of());
         } catch (IOException | RuntimeException e) {
-            deleteTree(staging);
+            if (staging != null) {
+                deleteTree(staging);
+            }
+            throw e;
+        }
+    }
+
+    private static Plan prepareIncremental(Path worldDir, Path snapshotRoot, Manifest parent,
+                                           ExtraFilePolicy policy, int level,
+                                           ExtraFileTracker tracker) throws IOException {
+        ExtraFileTracker.ScanDelta delta = tracker.pollAndAnalyze(snapshotRoot);
+        Map<String, ExtraFileTracker.CachedEntry> cached = tracker.snapshotCache();
+
+        // Zero-I/O steady-state fast path when watcher saw no changes and parent matches cache.
+        if (!delta.fullRescan() && delta.dirtyPaths().isEmpty() && delta.deletedPaths().isEmpty()
+                && parent != null && parent.coverage() == Coverage.FULL
+                && parent.extensions().equals(policy.extensions())
+                && parent.excludes().equals(policy.excludes())
+                && cached.size() == parent.entries().size()) {
+            boolean allMatch = true;
+            long logical = 0L;
+            for (Map.Entry<String, Entry> pe : parent.entries().entrySet()) {
+                ExtraFileTracker.CachedEntry ce = cached.get(pe.getKey());
+                if (ce == null || ce.size() != pe.getValue().length()
+                        || !ce.sha256().equals(pe.getValue().sha256())) {
+                    allMatch = false;
+                    break;
+                }
+                logical += ce.size();
+            }
+            if (allMatch) {
+                return new Plan(Coverage.FULL, policy, parent.entries(), Map.of(), null,
+                        logical, 0L, false, null, tracker, Set.of());
+            }
+        }
+
+        Path root = tracker.worldRoot();
+        Path stagingParent = snapshotRoot.resolve(EXTRA_DIR).resolve("staging");
+        Path staging = null;
+        Map<String, Entry> unsortedEntries = new LinkedHashMap<>();
+        Map<String, ExtraFileTracker.CachedEntry> updatedCache = new LinkedHashMap<>();
+        Set<String> removedPaths = new LinkedHashSet<>(delta.deletedPaths());
+        Map<String, Path> stagedObjects = new LinkedHashMap<>();
+        Set<String> newlyPublished = new LinkedHashSet<>();
+        long logical = 0L;
+        long physical = 0L;
+        int number = 0;
+
+        try {
+            // Keep clean cached entries.
+            for (Map.Entry<String, ExtraFileTracker.CachedEntry> ceEntry : cached.entrySet()) {
+                String rel = ceEntry.getKey();
+                if (removedPaths.contains(rel) || delta.dirtyPaths().contains(rel)) {
+                    continue;
+                }
+                ExtraFileTracker.CachedEntry ce = ceEntry.getValue();
+                Path object = objectPath(snapshotRoot, ce.sha256());
+                if (!tracker.isKnownPublished(ce.sha256())
+                        && !Files.isRegularFile(object, LinkOption.NOFOLLOW_LINKS)) {
+                    // Object not yet in vault (e.g., previous prepare was not published): treat dirty.
+                    delta.dirtyPaths().add(rel);
+                    continue;
+                }
+                unsortedEntries.put(rel, new Entry(rel, ce.size(), ce.sha256(),
+                        ce.compressedLength()));
+                logical += ce.size();
+            }
+
+            // Re-read and hash only dirty/new paths.
+            for (String rel : delta.dirtyPaths()) {
+                Path file = safeTarget(root, rel);
+                if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)
+                        || Files.isSymbolicLink(file)
+                        || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+                    removedPaths.add(rel);
+                    continue;
+                }
+                Capture capture = freezeAdaptive(file, rel, stagingParent, staging, number);
+                if (capture.stagingCreated != null) {
+                    staging = capture.stagingCreated;
+                }
+                String hash = capture.hash;
+                Entry old = parent != null && parent.coverage() == Coverage.FULL
+                        ? parent.entries().get(rel) : null;
+                Path object = objectPath(snapshotRoot, hash);
+                long compressedLength;
+                if (old != null && old.length() == capture.length && old.sha256().equals(hash)
+                        && Files.isRegularFile(object, LinkOption.NOFOLLOW_LINKS)) {
+                    compressedLength = Files.size(object);
+                    newlyPublished.add(hash);
+                    capture.cleanupRaw();
+                } else if (Files.isRegularFile(object, LinkOption.NOFOLLOW_LINKS)) {
+                    verifyObject(snapshotRoot, object, capture.length, hash);
+                    compressedLength = Files.size(object);
+                    newlyPublished.add(hash);
+                    capture.cleanupRaw();
+                } else {
+                    if (staging == null) {
+                        ensureSafeDirectory(snapshotRoot, stagingParent);
+                        staging = stagingParent.resolve(UUID.randomUUID().toString());
+                        ensureSafeDirectory(snapshotRoot, staging);
+                    }
+                    Path compressed = staging.resolve("object-" + number + ".zst");
+                    compressCapture(capture, compressed, level);
+                    capture.cleanupRaw();
+                    compressedLength = Files.size(compressed);
+                    stagedObjects.put(hash, compressed);
+                    physical += compressedLength;
+                }
+                unsortedEntries.put(rel, new Entry(rel, capture.length, hash, compressedLength));
+                updatedCache.put(rel, tracker.buildCachedEntry(rel, file, hash, compressedLength,
+                        delta.observedMillis()));
+                logical += capture.length;
+                number++;
+            }
+
+            ExtraFileTracker.checkCaseCollision(unsortedEntries);
+            List<String> sortedKeys = new ArrayList<>(unsortedEntries.keySet());
+            Collections.sort(sortedKeys);
+            Map<String, Entry> entries = new LinkedHashMap<>(sortedKeys.size());
+            for (String key : sortedKeys) {
+                entries.put(key, unsortedEntries.get(key));
+            }
+            tracker.applyUpdates(updatedCache, removedPaths);
+            if (!newlyPublished.isEmpty()) {
+                tracker.markPublished(newlyPublished);
+            }
+            boolean same = parent != null && parent.coverage() == Coverage.FULL
+                    && parent.extensions().equals(policy.extensions())
+                    && parent.excludes().equals(policy.excludes())
+                    && sameEntries(parent.entries(), entries);
+            return new Plan(Coverage.FULL, policy, entries, stagedObjects, staging, logical,
+                    physical, !same, delta.fullReport(), tracker, stagedObjects.keySet());
+        } catch (IOException | RuntimeException e) {
+            if (staging != null) {
+                deleteTree(staging);
+            }
             throw e;
         }
     }
@@ -219,6 +397,14 @@ public final class ExtraFileStore {
         writeAtomic(manifestPath, bytes);
         writeFormat(snapshotRoot, firstGeneration);
         ensureWitness(snapshotRoot, firstGeneration);
+        if (plan.tracker != null) {
+            if (!plan.publishedHashes.isEmpty()) {
+                plan.tracker.markPublished(plan.publishedHashes);
+            }
+            if (plan.coverage == Coverage.FULL) {
+                plan.tracker.rememberManifest(manifestPath, manifest);
+            }
+        }
     }
 
     /** Read a slot manifest; slots predating the format witness are LEGACY. */
@@ -333,6 +519,37 @@ public final class ExtraFileStore {
                 skipped, Collections.unmodifiableList(samples), skipped > 0, digest);
     }
 
+    /** True when an unfinished persistent multi-file restore transaction exists in the vault. */
+    public static boolean hasPendingTransaction(Path snapshotRoot) {
+        return ExtraFileTransaction.exists(snapshotRoot);
+    }
+
+    /**
+     * Resumes and idempotently finishes an interrupted multi-file restore transaction before the
+     * world is allowed to open. Returns {@code null} if no transaction is pending.
+     */
+    public static RestoreReport resumePendingTransaction(Path worldDir, Path snapshotRoot)
+            throws IOException {
+        return resumePendingTransaction(worldDir, snapshotRoot, null);
+    }
+
+    static RestoreReport resumePendingTransaction(Path worldDir, Path snapshotRoot,
+                                                  RestoreOpHook hook) throws IOException {
+        if (!ExtraFileTransaction.exists(snapshotRoot)) {
+            return null;
+        }
+        ExtraFileTransaction.Journal journal = ExtraFileTransaction.read(snapshotRoot);
+        if (journal == null) {
+            return null;
+        }
+        Path root = worldDir.toRealPath();
+        if (!journal.worldDir().equals(root.toString())) {
+            throw new IOException("pending extra-file restore transaction belongs to "
+                    + journal.worldDir() + ", refusing to apply to " + root);
+        }
+        return executeJournal(root, snapshotRoot, journal, hook);
+    }
+
     /** Apply one exact target manifest under both its frozen and current path policy. */
     public static RestoreReport materialize(Path worldDir, Path snapshotRoot, Manifest manifest,
                                             ExtraFilePolicy currentPolicy) throws IOException {
@@ -343,22 +560,45 @@ public final class ExtraFileStore {
     public static RestoreReport materialize(Path worldDir, Path snapshotRoot, Manifest manifest,
                                             ExtraFilePolicy currentPolicy,
                                             String expectedFingerprint) throws IOException {
+        return materializeTransactional(worldDir, snapshotRoot, manifest, currentPolicy,
+                expectedFingerprint, null);
+    }
+
+    static RestoreReport materializeTransactional(Path worldDir, Path snapshotRoot,
+                                                  Manifest manifest, ExtraFilePolicy currentPolicy,
+                                                  String expectedFingerprint,
+                                                  RestoreOpHook hook) throws IOException {
         if (manifest.coverage() != Coverage.FULL) {
             return new RestoreReport(manifest.coverage(), 0, 0, 0, 0, List.of(), false);
         }
+        Path root = worldDir.toRealPath();
+        if (ExtraFileTransaction.exists(snapshotRoot)) {
+            ExtraFileTransaction.Journal existing = ExtraFileTransaction.read(snapshotRoot);
+            if (!existing.worldDir().equals(root.toString())) {
+                throw new IOException("pending extra-file restore transaction belongs to "
+                        + existing.worldDir() + ", refusing to apply to " + root);
+            }
+            if (!existing.slot().equals(manifest.slot())
+                    || existing.generation() != manifest.generation()) {
+                throw new IOException("another unfinished extra-file restore transaction is "
+                        + "pending for " + existing.slot() + "; finish or recover it before "
+                        + "restoring " + manifest.slot());
+            }
+            return executeJournal(root, snapshotRoot, existing, hook);
+        }
+
         if (expectedFingerprint != null && !expectedFingerprint.isEmpty()) {
-            RestorePreview preview = preview(worldDir, snapshotRoot, manifest, currentPolicy);
+            RestorePreview preview = preview(root, snapshotRoot, manifest, currentPolicy);
             if (!expectedFingerprint.equals(preview.fingerprint())) {
                 throw new IOException("extra-file restore impact changed at the write boundary");
             }
         }
         ExtraFilePolicy targetPolicy = ExtraFilePolicy.compile(manifest.extensions(),
                 manifest.excludes());
-        Path root = worldDir.toRealPath();
         ExtraFileScanner.Report current = ExtraFileScanner.scan(root, currentPolicy);
-        Map<String, Entry> toApply = new LinkedHashMap<>();
-        List<String> samples = new ArrayList<>();
+        List<ExtraFileTransaction.Op> ops = new ArrayList<>();
         int skipped = 0;
+        int unchanged = 0;
         for (Entry entry : manifest.entries().values()) {
             if (!targetPolicy.includes(entry.path()) || !currentPolicy.includes(entry.path())) {
                 skipped++;
@@ -369,44 +609,114 @@ public final class ExtraFileStore {
             Path object = objectPath(snapshotRoot, entry.sha256());
             verifyObject(snapshotRoot, object, entry.length(), entry.sha256());
             verifyCompressedLength(object, entry);
-            toApply.put(entry.path(), entry);
-        }
-        Set<String> delete = new LinkedHashSet<>();
-        for (ExtraFileScanner.Entry currentEntry : current.entries()) {
-            String path = currentEntry.path();
-            if (targetPolicy.includes(path) && !manifest.entries().containsKey(path)) {
-                Path target = safeTarget(root, path);
-                validateTargetType(target);
-                delete.add(path);
-            }
-        }
-        int restored = 0;
-        int unchanged = 0;
-        for (Entry entry : toApply.values()) {
-            Path target = safeTarget(root, entry.path());
             if (Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)
                     && Files.size(target) == entry.length()
                     && hashFile(target).equals(entry.sha256())) {
                 unchanged++;
                 continue;
             }
-            createParentsSafely(root, target.getParent());
-            restoreObject(snapshotRoot, entry, target);
-            restored++;
-            addSample(samples, entry.path());
+            ops.add(ExtraFileTransaction.Op.put(entry));
         }
-        int deleted = 0;
-        for (String relative : delete) {
-            Path target = safeTarget(root, relative);
-            validateTargetType(target);
-            if (Files.deleteIfExists(target)) {
-                deleted++;
-                addSample(samples, relative);
+        List<String> deletePaths = new ArrayList<>();
+        for (ExtraFileScanner.Entry currentEntry : current.entries()) {
+            String path = currentEntry.path();
+            if (targetPolicy.includes(path) && !manifest.entries().containsKey(path)) {
+                Path target = safeTarget(root, path);
+                validateTargetType(target);
+                deletePaths.add(path);
             }
         }
-        boolean partial = skipped > 0;
-        return new RestoreReport(Coverage.FULL, restored, deleted, unchanged, skipped,
-                Collections.unmodifiableList(samples), partial);
+        Collections.sort(deletePaths);
+        for (String rel : deletePaths) {
+            ops.add(ExtraFileTransaction.Op.delete(rel));
+        }
+        if (ops.isEmpty()) {
+            return new RestoreReport(Coverage.FULL, 0, 0, unchanged, skipped, List.of(),
+                    skipped > 0);
+        }
+        ExtraFileTransaction.Journal journal = new ExtraFileTransaction.Journal(
+                root.toString(),
+                manifest.slot(),
+                manifest.generation(),
+                manifest.digest(),
+                expectedFingerprint == null ? "" : expectedFingerprint,
+                currentPolicy.extensions(),
+                currentPolicy.excludes(),
+                skipped,
+                unchanged,
+                0,
+                ops);
+        ExtraFileTransaction.write(snapshotRoot, journal);
+        return executeJournal(root, snapshotRoot, journal, hook);
+    }
+
+    private static RestoreReport executeJournal(Path root, Path snapshotRoot,
+                                                ExtraFileTransaction.Journal journal,
+                                                RestoreOpHook hook) throws IOException {
+        // Pre-verify every PUT object and every target path before mutating the world.
+        for (ExtraFileTransaction.Op op : journal.ops()) {
+            Path target = safeTarget(root, op.path());
+            validateTargetType(target);
+            if (op.kind() == ExtraFileTransaction.OpKind.PUT) {
+                Path object = objectPath(snapshotRoot, op.sha256());
+                verifyObject(snapshotRoot, object, op.length(), op.sha256());
+                Entry entry = new Entry(op.path(), op.length(), op.sha256(), op.compressedLength());
+                verifyCompressedLength(object, entry);
+            }
+        }
+
+        int restored = 0;
+        int deleted = 0;
+        int unchanged = journal.unchanged();
+        List<String> samples = new ArrayList<>();
+        int completed = 0;
+        try {
+            for (int i = 0; i < journal.ops().size(); i++) {
+                ExtraFileTransaction.Op op = journal.ops().get(i);
+                if (hook != null) {
+                    hook.beforeOp(i, op);
+                }
+                Path target = safeTarget(root, op.path());
+                validateTargetType(target);
+                if (op.kind() == ExtraFileTransaction.OpKind.PUT) {
+                    if (Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)
+                            && Files.size(target) == op.length()
+                            && hashFile(target).equals(op.sha256())) {
+                        // Already materialized by an earlier interrupted attempt (idempotent).
+                        restored++;
+                    } else {
+                        createParentsSafely(root, target.getParent());
+                        Entry entry = new Entry(op.path(), op.length(), op.sha256(),
+                                op.compressedLength());
+                        restoreObject(snapshotRoot, entry, target);
+                        restored++;
+                        addSample(samples, op.path());
+                    }
+                } else {
+                    if (Files.deleteIfExists(target)) {
+                        deleted++;
+                        addSample(samples, op.path());
+                    } else {
+                        // Already deleted by an earlier interrupted attempt (idempotent).
+                        deleted++;
+                    }
+                }
+                completed = i + 1;
+                if (completed % 32 == 0) {
+                    ExtraFileTransaction.write(snapshotRoot, journal.withCompletedOps(completed));
+                }
+            }
+        } catch (IOException | RuntimeException e) {
+            try {
+                ExtraFileTransaction.write(snapshotRoot, journal.withCompletedOps(completed));
+            } catch (IOException | RuntimeException persistErr) {
+                e.addSuppressed(persistErr);
+            }
+            throw e;
+        }
+        ExtraFileTransaction.delete(snapshotRoot);
+        return new RestoreReport(Coverage.FULL, restored, deleted, unchanged, journal.skipped(),
+                Collections.unmodifiableList(samples), journal.skipped() > 0);
     }
 
     /** Remove only unreferenced content-addressed objects after validating every live manifest. */
@@ -433,6 +743,8 @@ public final class ExtraFileStore {
                 }
             }
         }
+        // Preserve every object referenced by an unfinished restore transaction.
+        live.addAll(ExtraFileTransaction.referencedHashes(snapshotRoot));
         Path objects = snapshotRoot.resolve(EXTRA_DIR).resolve("objects");
         checkSafeDirectory(snapshotRoot, objects);
         if (!Files.isDirectory(objects, LinkOption.NOFOLLOW_LINKS)) {
@@ -462,6 +774,9 @@ public final class ExtraFileStore {
             Path orphan = snapshotRoot.resolve(EXTRA_DIR);
             if (!Files.exists(orphan, LinkOption.NOFOLLOW_LINKS)) {
                 return 0;
+            }
+            if (ExtraFileTransaction.exists(snapshotRoot)) {
+                throw new IOException("extra-file restore transaction exists without a vault format witness");
             }
             Path formatPath = orphan.resolve("format");
             if (Files.isRegularFile(formatPath, LinkOption.NOFOLLOW_LINKS)) {
@@ -529,25 +844,62 @@ public final class ExtraFileStore {
         return new Manifest(slot, generation, "", Coverage.LEGACY, List.of(), List.of(), Map.of(), "");
     }
 
+    private static final long IN_MEMORY_FREEZE_LIMIT = 1024L * 1024L;
+
     private static final class Capture {
         private final long length;
         private final String hash;
+        private final byte[] inlineBytes;
+        private final Path rawFile;
+        private final Path stagingCreated;
 
-        private Capture(long length, String hash) {
+        private Capture(long length, String hash, byte[] inlineBytes, Path rawFile,
+                        Path stagingCreated) {
             this.length = length;
             this.hash = hash;
+            this.inlineBytes = inlineBytes;
+            this.rawFile = rawFile;
+            this.stagingCreated = stagingCreated;
+        }
+
+        private void cleanupRaw() throws IOException {
+            if (rawFile != null) {
+                Files.deleteIfExists(rawFile);
+            }
         }
     }
 
-    private static Capture freeze(ExtraFileScanner.Entry entry, Path raw) throws IOException {
-        BasicFileAttributes before = Files.readAttributes(entry.source(), BasicFileAttributes.class,
+    private static Capture freezeAdaptive(Path source, String relPath, Path stagingParent,
+                                          Path currentStaging, int number) throws IOException {
+        BasicFileAttributes before = Files.readAttributes(source, BasicFileAttributes.class,
                 LinkOption.NOFOLLOW_LINKS);
         if (!before.isRegularFile() || before.isSymbolicLink()) {
-            throw new IOException("extra file changed type during capture: " + entry.path());
+            throw new IOException("extra file changed type during capture: " + relPath);
         }
+        if (before.size() <= IN_MEMORY_FREEZE_LIMIT) {
+            byte[] bytes = Files.readAllBytes(source);
+            BasicFileAttributes after = Files.readAttributes(source, BasicFileAttributes.class,
+                    LinkOption.NOFOLLOW_LINKS);
+            if (!after.isRegularFile() || after.isSymbolicLink()
+                    || before.size() != bytes.length || after.size() != bytes.length
+                    || !before.lastModifiedTime().equals(after.lastModifiedTime())
+                    || (before.fileKey() != null && !before.fileKey().equals(after.fileKey()))) {
+                throw new IOException("extra file changed while it was being captured: " + relPath);
+            }
+            return new Capture(bytes.length, hex(sha256().digest(bytes)), bytes, null, null);
+        }
+        Path staging = currentStaging;
+        Path created = null;
+        if (staging == null) {
+            ensureSafeDirectory(stagingParent.getParent().getParent(), stagingParent);
+            staging = stagingParent.resolve(UUID.randomUUID().toString());
+            ensureSafeDirectory(stagingParent.getParent().getParent(), staging);
+            created = staging;
+        }
+        Path raw = staging.resolve("raw-" + number);
         MessageDigest digest = sha256();
         long length = 0L;
-        try (InputStream in = new BufferedInputStream(Files.newInputStream(entry.source(),
+        try (InputStream in = new BufferedInputStream(Files.newInputStream(source,
                      LinkOption.NOFOLLOW_LINKS));
              OutputStream out = new BufferedOutputStream(Files.newOutputStream(raw,
                      StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE))) {
@@ -562,20 +914,23 @@ public final class ExtraFileStore {
                 length += read;
             }
         }
-        BasicFileAttributes after = Files.readAttributes(entry.source(), BasicFileAttributes.class,
+        BasicFileAttributes after = Files.readAttributes(source, BasicFileAttributes.class,
                 LinkOption.NOFOLLOW_LINKS);
         if (!after.isRegularFile() || after.isSymbolicLink() || before.size() != length
-                || after.size() != length || before.lastModifiedTime().toMillis()
-                != after.lastModifiedTime().toMillis()
-                || before.fileKey() != null && !before.fileKey().equals(after.fileKey())) {
+                || after.size() != length
+                || !before.lastModifiedTime().equals(after.lastModifiedTime())
+                || (before.fileKey() != null && !before.fileKey().equals(after.fileKey()))) {
             Files.deleteIfExists(raw);
-            throw new IOException("extra file changed while it was being captured: " + entry.path());
+            throw new IOException("extra file changed while it was being captured: " + relPath);
         }
-        return new Capture(length, hex(digest.digest()));
+        return new Capture(length, hex(digest.digest()), null, raw, created);
     }
 
-    private static void compress(Path raw, Path compressed, int level) throws IOException {
-        try (InputStream in = new BufferedInputStream(Files.newInputStream(raw));
+    private static void compressCapture(Capture capture, Path compressed, int level)
+            throws IOException {
+        try (InputStream in = capture.inlineBytes != null
+                     ? new ByteArrayInputStream(capture.inlineBytes)
+                     : new BufferedInputStream(Files.newInputStream(capture.rawFile));
              ZstdOutputStream out = new ZstdOutputStream(new BufferedOutputStream(
                      Files.newOutputStream(compressed, StandardOpenOption.CREATE_NEW,
                              StandardOpenOption.WRITE)), level)) {

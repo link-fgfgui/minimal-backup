@@ -54,6 +54,7 @@ public final class ConfigHolder {
     /** Called by a platform reloader once it has read the loader's spec. */
     public static void markLoaded() {
         loaded = true;
+        VALUES.markLoadedFromConfig();
     }
 
     /** False until a platform reloader has run at least once (the file may not exist yet). */

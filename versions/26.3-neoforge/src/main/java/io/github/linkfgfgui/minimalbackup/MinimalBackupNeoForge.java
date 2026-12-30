@@ -1,6 +1,7 @@
 package io.github.linkfgfgui.minimalbackup;
 
 import io.github.linkfgfgui.minimalbackup.config.ConfigHolder;
+import io.github.linkfgfgui.minimalbackup.config.ConfigMigration;
 import io.github.linkfgfgui.minimalbackup.config.NeoForgeConfig;
 import io.github.linkfgfgui.minimalbackup.engine.Log;
 import io.github.linkfgfgui.minimalbackup.server.BackupCommand;
@@ -25,6 +26,7 @@ import net.neoforged.neoforge.event.tick.ServerTickEvent;
 public final class MinimalBackupNeoForge {
     public MinimalBackupNeoForge(IEventBus modEventBus, ModContainer modContainer) {
         MinimalBackup.init(FMLPaths.GAMEDIR.get());
+        ConfigMigration.inspectBeforeRegister(MinimalBackup.gameDir(), ConfigHolder.values());
         ConfigHolder.refresher(NeoForgeConfig::reload);
         modContainer.registerConfig(ModConfig.Type.LOCAL, NeoForgeConfig.SERVER);
         modContainer.registerConfig(ModConfig.Type.CLIENT, NeoForgeConfig.CLIENT);

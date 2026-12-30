@@ -77,6 +77,82 @@ public final class TestConfigSchema {
         eq(null, values.set("restore.restartMode", "AUTO"), "legacy restartMode ignored");
         eq(null, values.set("restore.restartMode", "BOGUS"), "legacy restartMode bogus ignored");
         check(ConfigSchema.find("restore.restartMode") == null, "restartMode removed from schema");
+
+        testMigrationAndRuleHandling();
+    }
+
+    private static void testMigrationAndRuleHandling() {
+        // 1. Missing key -> stays false, not legacy migration.
+        ConfigMigration.Inspection missing = ConfigMigration.inspectContent("[backup]\n\tenabled = true\n");
+        eq(ConfigMigration.CopyJsonPresence.MISSING, missing.copyJson(), "missing copyJson");
+        check(!missing.effectiveCopyJson(), "missing stays false");
+        check(!missing.isLegacyCopyJsonTrue(), "missing is not legacy true");
+
+        // 2. Explicit legacy copyJson = true without extraFileExtensions -> keeps JSON-only default.
+        ConfigMigration.Inspection legacyTrue = ConfigMigration.inspectContent(
+                "[backup]\n\tcopyJson = true # legacy user choice\n");
+        eq(ConfigMigration.CopyJsonPresence.EXPLICIT_TRUE, legacyTrue.copyJson(), "legacy explicit true");
+        check(legacyTrue.effectiveCopyJson(), "legacy true stays enabled");
+        check(legacyTrue.isLegacyCopyJsonTrue(), "detected legacy copyJson=true");
+        check(!legacyTrue.hasExtensions(), "no extraFileExtensions in legacy config");
+
+        // 3. Explicit copyJson = false -> stays false.
+        ConfigMigration.Inspection explicitFalse = ConfigMigration.inspectContent(
+                "[backup]\n\tcopyJson = false\n");
+        eq(ConfigMigration.CopyJsonPresence.EXPLICIT_FALSE, explicitFalse.copyJson(), "explicit false");
+        check(!explicitFalse.effectiveCopyJson(), "explicit false stays false");
+        check(!explicitFalse.isLegacyCopyJsonTrue(), "explicit false is not legacy true");
+
+        // 4. Modern config with explicit extensions & multi-line excludes.
+        ConfigMigration.Inspection modern = ConfigMigration.inspectContent(
+                "[backup]\n"
+                        + "\tcopyJson = true\n"
+                        + "\textraFileExtensions = [\"json\", \"snbt\"]\n"
+                        + "\textraFileExcludes = [\n"
+                        + "\t\t\"datapacks/**\",\n"
+                        + "\t\t\"serverconfig/**\",\n"
+                        + "\t\t\"generated/**\"\n"
+                        + "\t]\n");
+        check(!modern.isLegacyCopyJsonTrue(), "modern config has extensions");
+        eq(java.util.List.of("json", "snbt"), modern.rawExtensions(), "parsed extensions");
+        eq(java.util.List.of("datapacks/**", "serverconfig/**", "generated/**"),
+                modern.rawExcludes(), "parsed multiline excludes");
+
+        // 5. Cold start with invalid rules disables extra-file capture safely without broadening scope.
+        ConfigValues cold = ConfigValues.defaults();
+        ConfigMigration.applyInspection(legacyTrue, cold);
+        cold.set("backup.copyJson", true);
+        cold.set("backup.extraFileExtensions", java.util.List.of("", "json"));
+        cold.set("backup.extraFileExcludes", java.util.List.of("datapacks/**"));
+        cold.markLoadedFromConfig();
+        check(!cold.extraFileConfig().rulesValid(), "cold start invalid extensions disables rules");
+        check(!cold.extraFileCaptureEnabled(), "cold start invalid rules stops extra-file capture");
+        check(!cold.extraFileConfig().error().isEmpty(), "cold start reports error");
+
+        // 6. Fixing rules on subsequent reload re-enables capture, and later invalid hot reload
+        // retains the last valid policy.
+        cold.set("backup.extraFileExtensions", java.util.List.of("json", "snbt"));
+        cold.markLoadedFromConfig();
+        check(cold.extraFileConfig().rulesValid(), "fixed rules valid");
+        check(cold.extraFileCaptureEnabled(), "capture re-enabled after fix");
+        eq(java.util.List.of("json", "snbt"), cold.extraFilePolicy().extensions(), "new valid policy");
+
+        ConfigValues.ExtraFileConfig frozen = cold.extraFileConfig();
+        cold.set("backup.extraFileExtensions", java.util.List.of("dat"));
+        check(cold.extraFileConfig().rulesValid(), "hot reload rejection keeps valid state");
+        check(cold.extraFileCaptureEnabled(), "hot reload rejection keeps capture active");
+        eq(java.util.List.of("json", "snbt"), cold.extraFilePolicy().extensions(),
+                "hot reload retains previous valid extensions");
+        cold.set("backup.extraFileExcludes", java.util.List.of("../escape"));
+        eq(java.util.List.of("datapacks/**"), cold.extraFilePolicy().excludes(),
+                "hot reload retains previous valid excludes");
+
+        // Frozen snapshot stays immutable even after valid mutation.
+        cold.set("backup.extraFileExtensions", java.util.List.of("json"));
+        eq(java.util.List.of("json", "snbt"), frozen.policy().extensions(),
+                "frozen checkpoint snapshot is immutable");
+        eq(java.util.List.of("json"), cold.extraFilePolicy().extensions(),
+                "live policy updated independently");
     }
 
     private static void check(boolean condition, String message) {

@@ -1,6 +1,7 @@
 package io.github.linkfgfgui.minimalbackup;
 
 import io.github.linkfgfgui.minimalbackup.config.ConfigHolder;
+import io.github.linkfgfgui.minimalbackup.config.ConfigMigration;
 import io.github.linkfgfgui.minimalbackup.config.ForgeConfig;
 import io.github.linkfgfgui.minimalbackup.engine.Log;
 import io.github.linkfgfgui.minimalbackup.network.ForgeNetwork;
@@ -26,6 +27,7 @@ import net.minecraftforge.fml.loading.FMLPaths;
 public final class MinimalBackupForge {
     public MinimalBackupForge() {
         MinimalBackup.init(FMLPaths.GAMEDIR.get());
+        ConfigMigration.inspectBeforeRegister(MinimalBackup.gameDir(), ConfigHolder.values());
         ForgeNetwork.register();
         ConfigHolder.refresher(ForgeConfig::reload);
         ModLoadingContext.get().registerConfig(ModConfig.Type.SERVER, ForgeConfig.SERVER);

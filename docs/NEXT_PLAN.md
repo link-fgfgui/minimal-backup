@@ -7,15 +7,19 @@
 - **独立服还原（M1 简化后）：** 独立服严格依赖外部重启与库内 `restore.marker`：校验目标 → 可选 `pre-restore` 检查点 → 写入 `restore.marker` → 以可读提示（本地化 + 英文回退，兼容原版客户端）断开全部玩家 → 正常 `server.halt(false)` 退出；下次外部进程启动前由 `resumeMarker` 自动武装并应用覆盖读、强制刷盘并清理 `restore.marker`。已删除 `restore.restartMode` 配置键（旧 TOML 中的残留键自动静默忽略）。
 - **单机 / 局域网：** 保留整合服本地重载（局域网房主本地重开世界，访客收到可读断线提示）。待 Phase 2 GUI 实机回归验证单机重载与 F9 时间树。
 - **M1 自动化与无头独立服实机验证（2026-12-30）：** `build.sh`、`test-config-parity.sh`、`test-node-parity.sh`、8 节点 `gradle build buildAndCollect`、`test-package.sh`、`test-hooks.sh` 全通过；`26.3-neoforge`、`1.21.1-neoforge`、`26.3-fabric` 在隔离 `/tmp/mb-test-<node>` 完成 JVM #1（建点/预览/确认/干净退出 + `restore.marker`）→ JVM #2（外部重启还原方块与计分板 + 清理 `restore.marker`）→ JVM #3（冷启动持久化 + `armed=no`）实机闭环，同时验证了 `26.3-neoforge` 无 `logoFile` 警告、`26.3-fabric` 运行时加载 `fabric-api 0.169.0+26.3`、以及旧 TOML 含 `restartMode = "AUTO"` 时正常静默忽略。
-- **额外文件备份（M2 待推进）：** 已接入递归扫描、FULL/OFF 清单、对象库、旧库读取、在线及 CLI 物化、影响预览与确认指纹。还原标记和确认令牌仍不能保证中断后多文件写回一致。当前 `backup.copyJson=false`，默认后缀仅 JSON。
+- **额外文件备份（M2 P0–P4 工程与无头实机验证已完成，默认仍 `backup.copyJson=false`）：**
+  - **P0/P1：** 新增 `ConfigMigration` 在加载器补默认值前检测缺失键 / 显式旧 `copyJson=true`（不自动扩大到 SNBT）/ 显式 `false`；冷启动遇到非法规则自动停用额外捕获并报告错误，热重载遇到非法规则拒绝并保留上次有效策略；每次建点冻结单份不可变 `ExtraFileConfig`。
+  - **P2：** 新增 `ExtraFileTransaction`（`extra/restore.tx` 带 SHA-256 校验）持久化世界身份、槽位、操作清单与进度；写回前复核指纹，中途写入/删除失败时保留现场并受 GC 保护，下次启动于世界打开前幂等续做；损坏日志拒绝打开半恢复世界；8 节点早加载在 `LevelStorageSourceMixin` 读取 `level.dat` 时触发（并可在 `ModConfig.Type.SERVER` 加载前直接读取磁盘规则），早于玩家/进度与 FTB 模组读取。
+  - **P3：** 新增 `ExtraFileTracker`（`WatchService` + 纳秒级 stat/ctime/2s racy-clean 缓存 + 不可变父清单缓存）及可复现基准 `bench/extra-file-bench.sh`（2,000 × 4 KiB 文件，120 轮无变化保存：`copyJson=true` p50=2.607 ms / p95=3.817 ms，相对真 `OFF` 基准主线程增量 **p95=3.502 ms < 5 ms**，0 新对象；同时间戳同大小改写、监听漏报/溢出回退、500 文件批量删除与 502 文件事务恢复全通过）。
+  - **P4：** 已在隔离 `/tmp/mb-ftb-run` 上以真实 `1.21.1-neoforge` 独立服 + `FTB Library 2101.1.41` + `FTB Teams 2101.1.12` + `FTB Quests 2101.1.42` + `FTB Chunks 2101.1.25` + `Architectury 13.0.12` 完成 6-JVM 实机闭环（`S1` Alpha+Beta → `S2` +Gamma → 还原 `S1` 并验证 FTB 加载前物化与 `serverconfig/` 未被覆盖 → 分支 `S3` +Delta → 冷启动 GC 与 `verify S1/S2/S3` 全 0 失败 → 还原 `S2` → 还原 `S3` → 最终冷启动 `armed=no`）。待后续补真实双人 GUI 客户端领奖/领地联机验收后再评估默认开启。
 
 ## 执行顺序
 
 1. [x] **M1 固定基线、架构简化与依赖修复。** 固定基线提交（`7889bd6`）；移除独立服同 JVM 重启/保活/`restore.restartMode` 并保留单机本地重载；对齐 4 个 Fabric 节点 `deps.fabric_api`；NeoForge 26.3 改用 `iconFile` 消除 `logoFile` 弃用警告；全部自动化套件与 8 节点构建/包检查通过。
 2. [x] **M1 无头独立服外部重启与冷启动实机验证。** 在隔离 `/tmp/mb-test-<node>` 完成 `26.3-neoforge`、`1.21.1-neoforge`、`26.3-fabric` 完整三 JVM（还原退出 → 外部重启 → 冷启动）方块/计分板/`restore.marker`/`armed=no` 闭环验证。（Phase 2 补单机 GUI 重载与 F9 时间树实机验证。）
-3. [ ] **M2 补额外文件 P0/P1。** 在加载器补默认值前识别旧配置。分别测缺键、旧 true/false、非法规则和热重载，确认不扩大捕获范围。对对象、清单、索引发布各阶段注入中断，检查旧点可读、分支隔离和 GC。
-4. [ ] **M2 完成 P2 后再做破坏性回归。** 在隔离副本实现持久化事务与幂等续做，验证指纹变化拒绝写回、删除中断重试、空间不足、在线与 CLI 一致性。逐节点确认旧服最后写入和新服首次读取顺序，防止部分恢复的世界开放。
-5. [ ] **M2 P3/P4 与发布。** 按[性能基线](BENCH.md)和下列预算测增量扫描。八节点补齐单机、LAN、专用服及冷启动矩阵，真实双人 FTB 验证 S1/S2/S3 分支、奖励、领地和排除目录。按实机报告第 15 节分栏归档。安全、性能和升级演练通过后再单独评估默认开启，同步[设计说明](DESIGN_NOTES.md)和发布文档。
+3. [x] **M2 补额外文件 P0/P1。** 实现加载器补默认值前的 TOML 迁移识别（区分缺键/旧 `true`/`false`，旧 `true` 不自动增加 SNBT）、冷启动非法规则停用捕获、热重载保留上次有效规则与单点冻结规则，并补齐单测。
+4. [x] **M2 完成 P2 持久化事务与破坏性回归。** 实现 `extra/restore.tx` 持久化事务与幂等续做，完成写/删中断注入、指纹变化拒绝、GC 保护未完成事务对象、损坏日志拒绝半恢复世界打开、在线与 CLI 一致性及 8 节点早加载时序审计与验证。
+5. [x] **M2 P3 增量扫描基准与 P4 无头 FTB 实机验证。** 2,000 × 4 KiB 基准达成主线程增量 p95 < 5 ms 且 0 新对象；`1.21.1-neoforge` 真实 FTB 独立服完成 S1/S2/S3 分支、GC、冷启动与 `serverconfig/` 保护 6-JVM 闭环。（剩余：Phase 2 单机/双人 GUI 实机回归，通过后再单独评估默认开启 `backup.copyJson`。）
 
 ## 额外文件的实现约束与验收预算
 

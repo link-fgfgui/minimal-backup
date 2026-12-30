@@ -13,20 +13,37 @@ import java.util.concurrent.ConcurrentHashMap;
  * Validated configuration values shared by every platform.
  *
  * <p>Platform code reads its spec and calls {@link #set(String, Object)}; out-of-range numerics are
- * clamped with a warning, never an exception. The engine receives values through
- * {@link #engineSettings()}.
+ * clamped with a warning, never an exception. Extra-file rules follow strict P0/P1 safety:
+ * invalid rules on cold start disable extra-file capture safely without broadening scope, while
+ * invalid rules on hot reload are rejected and preserve the last valid {@link ExtraFilePolicy}.
  */
 public final class ConfigValues {
+    /** Immutable checkpoint-frozen extra-file configuration snapshot. */
+    public record ExtraFileConfig(boolean enabled, ExtraFilePolicy policy, boolean rulesValid,
+                                  String error) {
+        /** True only when backup.copyJson is enabled AND extra-file rules are valid. */
+        public boolean captureActive() {
+            return enabled && rulesValid && policy != null;
+        }
+    }
+
     // Config reloads may run on a loader thread while the server thread reads values.
     private final Map<String, Object> values = new ConcurrentHashMap<>();
-    private volatile ExtraFilePolicy extraFilePolicy;
+    private volatile ExtraFileConfig extraFileConfig;
+    private boolean hasValidLoadedPolicy;
+    private boolean extensionsValid = true;
+    private boolean excludesValid = true;
+    private String extensionsError = "";
+    private String excludesError = "";
+    private volatile ConfigMigration.Inspection preBackfillInspection;
 
     public ConfigValues() {
         for (ConfigSchema.Option option : ConfigSchema.options()) {
             values.put(option.key(), option.defaultValue());
         }
-        extraFilePolicy = ExtraFilePolicy.compile(strings("backup.extraFileExtensions"),
+        ExtraFilePolicy defaults = ExtraFilePolicy.compile(strings("backup.extraFileExtensions"),
                 strings("backup.extraFileExcludes"));
+        extraFileConfig = new ExtraFileConfig(bool("backup.copyJson"), defaults, true, "");
     }
 
     /** A fresh holder with all defaults. */
@@ -66,7 +83,36 @@ public final class ConfigValues {
     }
 
     public ExtraFilePolicy extraFilePolicy() {
-        return extraFilePolicy;
+        return extraFileConfig.policy();
+    }
+
+    /** Returns an atomic, immutable extra-file config snapshot for one checkpoint or restore. */
+    public ExtraFileConfig extraFileConfig() {
+        return extraFileConfig;
+    }
+
+    /** True when extra-file capture is enabled and backed by valid rules. */
+    public boolean extraFileCaptureEnabled() {
+        return extraFileConfig.captureActive();
+    }
+
+    public ConfigMigration.Inspection preBackfillInspection() {
+        return preBackfillInspection;
+    }
+
+    synchronized void recordPreBackfillInspection(ConfigMigration.Inspection inspection) {
+        this.preBackfillInspection = inspection;
+    }
+
+    /**
+     * Marks that a platform config load has completed. If extra-file rules were valid during this
+     * load, subsequent invalid reloads will preserve the last valid policy instead of disabling
+     * capture.
+     */
+    public synchronized void markLoadedFromConfig() {
+        if (extensionsValid && excludesValid) {
+            hasValidLoadedPolicy = true;
+        }
     }
 
     /**
@@ -83,33 +129,59 @@ public final class ConfigValues {
         if (option == null) {
             throw new IllegalArgumentException("unknown config key: " + key);
         }
-        Object stored;
-        try {
-            stored = coerce(option, rawValue);
-        } catch (IllegalArgumentException e) {
-            Log.LOGGER.error("config {} rejected; preserving previous extra-file policy: {}",
-                    key, e.getMessage());
-            return values.get(key);
-        }
         if (option.type() == ConfigSchema.Type.STRING_LIST) {
-            try {
-                List<String> candidate = castStrings(stored);
-                List<String> extensions = key.equals("backup.extraFileExtensions")
-                        ? candidate : strings("backup.extraFileExtensions");
-                List<String> excludes = key.equals("backup.extraFileExcludes")
-                        ? candidate : strings("backup.extraFileExcludes");
-                ExtraFilePolicy validated = ExtraFilePolicy.compile(extensions, excludes);
-                values.put(key, stored);
-                extraFilePolicy = validated;
-            } catch (IllegalArgumentException e) {
-                Log.LOGGER.error("config {} rejected; preserving previous extra-file policy: {}",
-                        key, e.getMessage());
-                return values.get(key);
-            }
-        } else {
-            values.put(key, stored);
+            return setExtraFileRule(option, rawValue);
+        }
+        Object stored = coerce(option, rawValue);
+        values.put(key, stored);
+        if ("backup.copyJson".equals(key)) {
+            rebuildExtraFileConfig(extraFileConfig.policy());
         }
         return stored;
+    }
+
+    private Object setExtraFileRule(ConfigSchema.Option option, Object rawValue) {
+        String key = option.key();
+        boolean isExtensions = key.equals("backup.extraFileExtensions");
+        try {
+            List<String> candidate = castStrings(coerceStrings(option, rawValue));
+            List<String> extensions = isExtensions ? candidate : strings("backup.extraFileExtensions");
+            List<String> excludes = isExtensions ? strings("backup.extraFileExcludes") : candidate;
+            ExtraFilePolicy validated = ExtraFilePolicy.compile(extensions, excludes);
+            values.put(key, candidate);
+            if (isExtensions) {
+                extensionsValid = true;
+                extensionsError = "";
+            } else {
+                excludesValid = true;
+                excludesError = "";
+            }
+            rebuildExtraFileConfig(validated);
+            return candidate;
+        } catch (IllegalArgumentException e) {
+            if (!hasValidLoadedPolicy) {
+                if (isExtensions) {
+                    extensionsValid = false;
+                    extensionsError = e.getMessage();
+                } else {
+                    excludesValid = false;
+                    excludesError = e.getMessage();
+                }
+                rebuildExtraFileConfig(extraFileConfig.policy());
+                Log.LOGGER.error("config {} invalid on cold start; disabling extra-file capture: {}",
+                        key, e.getMessage());
+            } else {
+                Log.LOGGER.error("config {} rejected; preserving previous extra-file policy: {}",
+                        key, e.getMessage());
+            }
+            return values.get(key);
+        }
+    }
+
+    private void rebuildExtraFileConfig(ExtraFilePolicy policy) {
+        boolean valid = extensionsValid && excludesValid;
+        String error = !extensionsError.isEmpty() ? extensionsError : excludesError;
+        extraFileConfig = new ExtraFileConfig(bool("backup.copyJson"), policy, valid, error);
     }
 
     /** Builds the immutable settings object the engine takes as a parameter. */

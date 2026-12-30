@@ -2,6 +2,8 @@ package io.github.linkfgfgui.minimalbackup.server;
 
 import io.github.linkfgfgui.minimalbackup.MinimalBackup;
 import io.github.linkfgfgui.minimalbackup.config.ConfigHolder;
+import io.github.linkfgfgui.minimalbackup.config.ConfigMigration;
+import io.github.linkfgfgui.minimalbackup.config.ConfigValues;
 import io.github.linkfgfgui.minimalbackup.engine.Block;
 import io.github.linkfgfgui.minimalbackup.engine.BlockFile;
 import io.github.linkfgfgui.minimalbackup.engine.AtomicFiles;
@@ -10,6 +12,7 @@ import io.github.linkfgfgui.minimalbackup.engine.Checkpoint;
 import io.github.linkfgfgui.minimalbackup.engine.Compactor;
 import io.github.linkfgfgui.minimalbackup.engine.ExtraFilePolicy;
 import io.github.linkfgfgui.minimalbackup.engine.ExtraFileStore;
+import io.github.linkfgfgui.minimalbackup.engine.ExtraFileTracker;
 import io.github.linkfgfgui.minimalbackup.engine.JsonStore;
 import io.github.linkfgfgui.minimalbackup.engine.Log;
 import io.github.linkfgfgui.minimalbackup.engine.Resolver;
@@ -74,6 +77,7 @@ public final class BackupRuntime {
     private volatile String lastError = "";
     /** level.dat changed while the mod was not running (mod disabled, crash, external tool). */
     private volatile boolean worldChangedOutside;
+    private ExtraFileTracker extraTracker;
 
     private BackupRuntime(Path worldDir, String worldKey, String vaultKey, Path vaultRoot,
                           Timeline timeline) {
@@ -111,6 +115,9 @@ public final class BackupRuntime {
                 return current;
             }
             // A failed bind must not leave the previous world's overlay or write gate active.
+            if (current != null) {
+                current.closeExtraTracker();
+            }
             instance = null;
             Path gameDir = VaultPaths.canonicalPath(MinimalBackup.gameDir());
             VaultBinding binding = resolveAndVerifyVault(gameDir, canonicalWorld);
@@ -129,8 +136,28 @@ public final class BackupRuntime {
                             report.orphanBlocks(), report.damagedFiles());
                 }
             }
+            ConfigMigration.inspectWorldConfig(canonicalWorld, gameDir, ConfigHolder.values());
             created.refreshConfig();
             created.resumeMarker();
+            if (ExtraFileStore.hasPendingTransaction(created.snapshotRoot)) {
+                try {
+                    ExtraFileStore.RestoreReport resumed = ExtraFileStore.resumePendingTransaction(
+                            canonicalWorld, created.snapshotRoot);
+                    if (resumed != null) {
+                        created.jsonMaterialized = true;
+                        LOG.warn("restore: resumed and finished pending extra-file transaction: "
+                                + "restored={} deleted={} unchanged={} skipped={}",
+                                resumed.restored(), resumed.deleted(), resumed.unchanged(),
+                                resumed.skipped());
+                    }
+                } catch (IOException | RuntimeException e) {
+                    LOG.error("restore: cannot resume unfinished extra-file transaction: {}",
+                            e.toString());
+                    throw new IllegalStateException(
+                            "unfinished extra-file restore transaction failed; refusing to open "
+                                    + "partially restored world", e);
+                }
+            }
             created.checkWorldState();
             instance = created;
             return created;
@@ -567,29 +594,30 @@ public final class BackupRuntime {
             throw new IllegalStateException("restore target disappeared: " + armedSlot);
         }
         try {
+            ExtraFilePolicy currentPolicy = resolvePolicyForRestore();
             ExtraFileStore.Manifest manifest = ExtraFileStore.read(snapshotRoot, target.slot(),
                     target.generation());
-            ExtraFileStore.RestorePreview preview = ExtraFileStore.preview(worldDir, snapshotRoot,
-                    manifest, ConfigHolder.values().extraFilePolicy());
-            if (!armedExtraFingerprint.isEmpty()
-                    && !armedExtraFingerprint.equals(preview.fingerprint())) {
-                throw new IOException("extra-file restore impact changed after confirmation; "
-                        + "review the new file preview before continuing");
-            }
-            if (armedExtraFingerprint.isEmpty() && preview.needsConfirmation()) {
-                throw new IOException("restore marker has no confirmed extra-file impact; "
-                        + "manual preview and confirmation required");
+            if (!ExtraFileStore.hasPendingTransaction(snapshotRoot)) {
+                ExtraFileStore.RestorePreview preview = ExtraFileStore.preview(worldDir,
+                        snapshotRoot, manifest, currentPolicy);
+                if (!armedExtraFingerprint.isEmpty()
+                        && !armedExtraFingerprint.equals(preview.fingerprint())) {
+                    throw new IOException("extra-file restore impact changed after confirmation; "
+                            + "review the new file preview before continuing");
+                }
+                if (armedExtraFingerprint.isEmpty() && preview.needsConfirmation()) {
+                    throw new IOException("restore marker has no confirmed extra-file impact; "
+                            + "manual preview and confirmation required");
+                }
             }
             if (manifest.coverage() == ExtraFileStore.Coverage.LEGACY) {
                 int count = JsonStore.materialize(worldDir, snapshotRoot, target.generation(),
-                        timeline.visibleGenerations(target.slot()),
-                        ConfigHolder.values().extraFilePolicy());
+                        timeline.visibleGenerations(target.slot()), currentPolicy);
                 LOG.info("restore: materialized {} legacy JSON file(s) for {}", count,
                         target.slot());
             } else if (manifest.coverage() == ExtraFileStore.Coverage.FULL) {
                 ExtraFileStore.RestoreReport report = ExtraFileStore.materialize(worldDir,
-                        snapshotRoot, manifest, ConfigHolder.values().extraFilePolicy(),
-                        armedExtraFingerprint);
+                        snapshotRoot, manifest, currentPolicy, armedExtraFingerprint);
                 LOG.info("restore: files for {} restored={} deleted={} unchanged={} skipped={}",
                         target.slot(), report.restored(), report.deleted(), report.unchanged(),
                         report.skipped());
@@ -601,6 +629,20 @@ public final class BackupRuntime {
             LOG.error("restore: cannot materialize extra files: {}", e.toString());
             throw new IllegalStateException("extra-file restore failed for " + target.slot(), e);
         }
+    }
+
+    private ExtraFilePolicy resolvePolicyForRestore() {
+        if (ConfigHolder.loaded()) {
+            ConfigValues.ExtraFileConfig cfg = ConfigHolder.values().extraFileConfig();
+            if (!cfg.rulesValid()) {
+                throw new IllegalStateException("invalid extra-file rules: " + cfg.error());
+            }
+            return cfg.policy();
+        }
+        // Early world load (level.dat read) may run before Forge/NeoForge loads SERVER config.
+        ExtraFilePolicy disk = ConfigMigration.readDiskPolicyIfPresent(worldDir,
+                MinimalBackup.gameDir());
+        return disk != null ? disk : ConfigHolder.values().extraFilePolicy();
     }
 
     private Resolver.Result resolve(TargetKey target, int subTargetType) {
@@ -641,11 +683,17 @@ public final class BackupRuntime {
             Checkpoint current = checkpoint;
             String parentSlot = timeline.head();
             Snapshot parent = timeline.snapshot(parentSlot);
-            ExtraFilePolicy policy = ConfigHolder.values().extraFilePolicy();
-            boolean extraEnabled = ConfigHolder.values().bool("backup.copyJson");
+            // Freeze one immutable extra-file config snapshot for this entire checkpoint.
+            ConfigValues.ExtraFileConfig extraCfg = ConfigHolder.values().extraFileConfig();
+            ExtraFilePolicy policy = extraCfg.policy();
+            boolean extraEnabled = extraCfg.captureActive();
+            if (extraCfg.enabled() && !extraCfg.rulesValid()) {
+                LOG.error("extra-file capture skipped due to invalid rules: {}", extraCfg.error());
+            }
+            ExtraFileTracker tracker = extraEnabled ? trackerFor(policy) : null;
             try (ExtraFileStore.Plan extra = ExtraFileStore.prepare(worldDir, snapshotRoot,
                     parentSlot, parent == null ? 0 : parent.generation(), extraEnabled, policy,
-                    current.settings().zstdLevel())) {
+                    current.settings().zstdLevel(), tracker)) {
                 if (buffer.isEmpty() && (!extraEnabled || !extra.changed())) {
                     throw new IOException("no changes captured since the last snapshot");
                 }
@@ -795,6 +843,11 @@ public final class BackupRuntime {
             if (!restoring || armedSlot == null) {
                 return true;
             }
+            if (ExtraFileStore.hasPendingTransaction(snapshotRoot)) {
+                LOG.error("restore gate failed: unfinished extra-file restore transaction for {}",
+                        armedSlot);
+                return false;
+            }
             if (coverHits.get() == 0) {
                 LOG.error("restore gate failed: {} served no reads; keeping the old world", armedSlot);
                 clearRestoreFiles();
@@ -870,6 +923,7 @@ public final class BackupRuntime {
      * a different hash means somebody saved the world while the mod was not capturing.
      */
     public void onServerStopped() {
+        closeExtraTracker();
         if (armedSlot != null) {
             // The disk state belongs to the world the restore is replacing; it is not a witness
             // of a save made outside the mod.
@@ -1208,6 +1262,9 @@ public final class BackupRuntime {
             if (armedSlot != null) {
                 throw new IOException("cannot compact while a restore is armed: " + armedSlot);
             }
+            if (ExtraFileStore.hasPendingTransaction(snapshotRoot)) {
+                throw new IOException("cannot compact while an extra-file restore transaction is pending");
+            }
             int removed = ExtraFileStore.collectGarbage(snapshotRoot, timeline);
             Compactor.Report report = new Compactor(snapshotRoot, timeline).compact();
             if (removed > 0) {
@@ -1287,6 +1344,7 @@ public final class BackupRuntime {
                 // A status call must never fail because a file vanished during the walk.
             }
         }
+        ConfigValues.ExtraFileConfig extraCfg = ConfigHolder.values().extraFileConfig();
         return "world=" + worldKey
                 + (vaultKey.equals(worldKey) ? "" : " vault=" + vaultKey)
                 + " snapshots=" + timeline.size() + " head=" + timeline.head()
@@ -1298,7 +1356,29 @@ public final class BackupRuntime {
                 + " coverHits=" + coverHits.get() + " coverAbsent=" + coverAbsent.get()
                 + " pass=" + passThrough.get()
                 + (worldChangedOutside ? " externalSave=yes" : "")
+                + (!extraCfg.rulesValid() ? " extraRulesError=" + extraCfg.error() : "")
                 + (lastError.isEmpty() ? "" : " lastError=" + lastError);
+    }
+
+    private ExtraFileTracker trackerFor(ExtraFilePolicy policy) throws IOException {
+        if (extraTracker != null && extraTracker.matches(worldDir, policy)) {
+            return extraTracker;
+        }
+        closeExtraTracker();
+        extraTracker = new ExtraFileTracker(worldDir, policy);
+        return extraTracker;
+    }
+
+    private void closeExtraTracker() {
+        ExtraFileTracker current = extraTracker;
+        extraTracker = null;
+        if (current != null) {
+            try {
+                current.close();
+            } catch (IOException e) {
+                LOG.warn("cannot close extra-file tracker: {}", e.toString());
+            }
+        }
     }
 
 }

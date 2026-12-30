@@ -77,6 +77,45 @@ public final class TestJsonWiring {
             BackupRuntime.VerifyReport report = runtime.verify("S2");
             HookTestSupport.check(report.targets >= 2, "verify counts json targets");
             HookTestSupport.eq(0L, report.failures, "verify has no failures");
+
+            // P2: unfinished persistent extra-file restore transaction resumes automatically on
+            // BackupRuntime.init() before world load, and corrupt journal refuses world open!
+            io.github.linkfgfgui.minimalbackup.engine.ExtraFileStore.Manifest m1 =
+                    io.github.linkfgfgui.minimalbackup.engine.ExtraFileStore.read(root, "S1", 1);
+            io.github.linkfgfgui.minimalbackup.engine.ExtraFileStore.Entry e1 =
+                    m1.entries().get("advancements/p.json");
+            io.github.linkfgfgui.minimalbackup.engine.ExtraFileTransaction.write(root,
+                    new io.github.linkfgfgui.minimalbackup.engine.ExtraFileTransaction.Journal(
+                            world.toRealPath().toString(), "S1", 1, m1.digest(), "",
+                            java.util.List.of("json", "snbt"),
+                            io.github.linkfgfgui.minimalbackup.engine.ExtraFilePolicy.DEFAULT_EXCLUDES,
+                            0, 0, 0,
+                            java.util.List.of(io.github.linkfgfgui.minimalbackup.engine.ExtraFileTransaction.Op.put(e1))));
+            HookTestSupport.expectIOException(runtime::collectGarbage, "transaction is pending",
+                    "GC refuses while restore transaction is pending");
+
+            // Force re-init via an intervening world so BackupRuntime.init() runs fresh for JsonWorld.
+            BackupRuntime.init(HookTestSupport.world(gameDir, "JsonOtherWorld"));
+            BackupRuntime resumed = BackupRuntime.init(world);
+            HookTestSupport.check(!io.github.linkfgfgui.minimalbackup.engine.ExtraFileStore
+                    .hasPendingTransaction(resumed.snapshotRoot()),
+                    "init() resumed and cleared pending extra-file transaction");
+            HookTestSupport.check(java.util.Arrays.equals(a1,
+                    Files.readAllBytes(world.resolve("advancements/p.json"))),
+                    "init() restored file from pending transaction before world load");
+
+            // Corrupt journal must abort init() with IllegalStateException (refusing partial world open).
+            Files.write(io.github.linkfgfgui.minimalbackup.engine.ExtraFileTransaction.path(root),
+                    new byte[]{9, 8, 7});
+            BackupRuntime.init(HookTestSupport.world(gameDir, "JsonOtherWorld2"));
+            boolean refused = false;
+            try {
+                BackupRuntime.init(world);
+            } catch (IllegalStateException expected) {
+                refused = true;
+            }
+            HookTestSupport.check(refused, "corrupt pending transaction refuses to open world");
+            io.github.linkfgfgui.minimalbackup.engine.ExtraFileTransaction.delete(root);
         } finally {
             ConfigHolder.values().set("backup.copyJson", previous);
             ConfigHolder.values().set("backup.extraFileExtensions", oldExtensions);

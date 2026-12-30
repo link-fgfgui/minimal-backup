@@ -33,7 +33,7 @@ NBT restore uses read interception. A new-format extra-file snapshot is verified
 
 #### Deliberate Limitations (What it *Doesn't* Do)
 * **External Edits**: If you edit the world with the mod disabled or with an external tool, the mod detects it (via a `level.dat` SHA-256 hash check) and logs a warning, but won't re-scan the whole world to fix the gap.
-* **Extra-file restore is transitional**: `backup.copyJson` remains the compatibility switch and is off by default. Current defaults capture only JSON and exclude `datapacks/`, `serverconfig/`, and `generated/`. Restore previews report file impact and bind confirmation to the current scope and deletion set, but restore is not yet protected by a durable multi-file transaction journal. Keep capture disabled on live worlds until recovery journaling and the planned real-server tests are complete.
+* **Extra-file defaults (`backup.copyJson=false`)**: `backup.copyJson` remains the compatibility switch and is off by default. Current defaults capture only JSON and exclude `datapacks/`, `serverconfig/`, and `generated/`. Pre-backfill TOML inspection distinguishes missing keys from legacy `copyJson=true` (keeping JSON-only defaults without auto-adding SNBT); invalid rules disable extra capture on cold start and preserve the last valid policy on hot reload. Multi-file restores run through a persistent checksum-verified journal (`extra/restore.tx`) that resumes idempotently before world load opens and is protected from GC; incremental scans use a `WatchService` + nanosecond stat/ctime/racy-clean cache (`ExtraFileTracker`).
 
 ## Licensing
 
