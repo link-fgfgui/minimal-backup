@@ -37,7 +37,7 @@ javac --release 17 -Xlint:all -Werror -cp "$ZSTD_JAR" -d "$MAIN_OUT" "${MAIN_SRC
 if [ "${#TEST_SRC[@]}" -gt 0 ]; then
     echo "[E0] javac --release 17 -Xlint:all -Werror (test)"
     javac --release 17 -Xlint:all -Werror -cp "$ZSTD_JAR:$MAIN_OUT" -d "$TEST_OUT" "${TEST_SRC[@]}"
-    echo "[E0-E15] running tests"
+    echo "[E0-E17] running tests"
     java -cp "$ZSTD_JAR:$MAIN_OUT:$TEST_OUT" io.github.linkfgfgui.minimalbackup.engine.TestMain
 fi
 

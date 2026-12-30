@@ -1,6 +1,9 @@
 package io.github.linkfgfgui.minimalbackup.engine.cli;
 
 import io.github.linkfgfgui.minimalbackup.engine.Compactor;
+import io.github.linkfgfgui.minimalbackup.engine.ExtraFileStore;
+import io.github.linkfgfgui.minimalbackup.engine.ExtraFilePolicy;
+import io.github.linkfgfgui.minimalbackup.engine.ExtraFileScanner;
 import io.github.linkfgfgui.minimalbackup.engine.Log;
 import io.github.linkfgfgui.minimalbackup.engine.Rollback;
 import io.github.linkfgfgui.minimalbackup.engine.SelfHealing;
@@ -66,6 +69,8 @@ public final class Main {
                 return compact(args);
             case "heal":
                 return heal(args);
+            case "scan-extra":
+                return scanExtra(args);
             case "help":
             case "--help":
             case "-h":
@@ -151,6 +156,7 @@ public final class Main {
         Path vault = VaultPaths.vaultRoot(Paths.get(args[1]), args[2]);
         Path snapshotRoot = VaultPaths.snapshotRoot(vault);
         Timeline timeline = Timeline.load(VaultPaths.indexFile(vault));
+        int extraObjects = ExtraFileStore.collectGarbage(snapshotRoot, timeline);
         Compactor.Report report = new Compactor(snapshotRoot, timeline).compact();
         System.out.println("scanned=" + report.filesScanned()
                 + " compacted=" + report.filesCompacted()
@@ -158,7 +164,8 @@ public final class Main {
                 + " skipped=" + report.filesSkipped()
                 + " blocksScanned=" + report.blocksScanned()
                 + " blocksKept=" + report.blocksKept()
-                + " blocksDropped=" + report.blocksDropped());
+                + " blocksDropped=" + report.blocksDropped()
+                + " extraObjectsRemoved=" + extraObjects);
         return 0;
     }
 
@@ -172,6 +179,7 @@ public final class Main {
         Timeline timeline = Timeline.load(VaultPaths.indexFile(vault));
         SelfHealing.Report report = new SelfHealing().heal(snapshotRoot, timeline);
         System.out.println("tempDeleted=" + report.tempFilesDeleted()
+                + " extraCleaned=" + report.extraFilesCleaned()
                 + " truncated=" + report.filesTruncated()
                 + " bytesTruncated=" + report.bytesTruncated()
                 + " orphanBlocks=" + report.orphanBlocks()
@@ -182,11 +190,47 @@ public final class Main {
         return report.damagedFiles().isEmpty() ? 0 : 3;
     }
 
+    private static int scanExtra(String[] args) throws IOException {
+        if (args.length < 2 || args.length > 4) {
+            usage();
+            return 2;
+        }
+        List<String> extensions = args.length >= 3
+                ? splitList(args[2], false) : ExtraFilePolicy.DEFAULT_EXTENSIONS;
+        List<String> excludes = args.length >= 4
+                ? splitList(args[3], true) : ExtraFilePolicy.DEFAULT_EXCLUDES;
+        ExtraFilePolicy policy = ExtraFilePolicy.compile(extensions, excludes);
+        ExtraFileScanner.Report report = ExtraFileScanner.scan(Paths.get(args[1]), policy);
+        System.out.println("extensions=" + policy.extensions());
+        System.out.println("excludes=" + policy.excludes());
+        System.out.println("files=" + report.entries().size()
+                + " bytes=" + report.totalBytes()
+                + " excludedFiles=" + report.excludedFiles()
+                + " excludedDirectories=" + report.excludedDirectories());
+        for (int i = 0; i < Math.min(10, report.entries().size()); i++) {
+            ExtraFileScanner.Entry entry = report.entries().get(i);
+            System.out.println(entry.path() + "\t" + entry.size());
+        }
+        return 0;
+    }
+
+    private static List<String> splitList(String raw, boolean allowEmpty) {
+        if (allowEmpty && raw.isEmpty()) {
+            return List.of();
+        }
+        List<String> values = new ArrayList<>();
+        for (String value : raw.split(",", -1)) {
+            values.add(value);
+        }
+        return values;
+    }
+
     private static void usage() {
         System.out.println("usage:");
         System.out.println("  list     <gameDir> <worldKey>");
         System.out.println("  rollback <gameDir> <worldKey> <slot> <targetDir>");
         System.out.println("  compact  <gameDir> <worldKey>");
         System.out.println("  heal     <gameDir> <worldKey>");
+        System.out.println("  scan-extra <worldDir> [extensions] [excludes]");
     }
 }

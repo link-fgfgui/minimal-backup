@@ -8,6 +8,8 @@ import io.github.linkfgfgui.minimalbackup.engine.AtomicFiles;
 import io.github.linkfgfgui.minimalbackup.engine.BlockTable;
 import io.github.linkfgfgui.minimalbackup.engine.Checkpoint;
 import io.github.linkfgfgui.minimalbackup.engine.Compactor;
+import io.github.linkfgfgui.minimalbackup.engine.ExtraFilePolicy;
+import io.github.linkfgfgui.minimalbackup.engine.ExtraFileStore;
 import io.github.linkfgfgui.minimalbackup.engine.JsonStore;
 import io.github.linkfgfgui.minimalbackup.engine.Log;
 import io.github.linkfgfgui.minimalbackup.engine.Resolver;
@@ -65,8 +67,9 @@ public final class BackupRuntime {
 
     private volatile String armedSlot;
     private volatile boolean restoring;
-    /** JSON 物化只做一次：新实例读 level.dat 时触发。 */
+    /** Extra-file 物化只做一次：新实例读 level.dat 时触发。 */
     private volatile boolean jsonMaterialized;
+    private volatile String armedExtraFingerprint = "";
     private volatile long lastSnapshotMillis = System.currentTimeMillis();
     private volatile String lastError = "";
     /** level.dat changed while the mod was not running (mod disabled, crash, external tool). */
@@ -115,12 +118,14 @@ public final class BackupRuntime {
             Timeline timeline = Files.exists(index) ? Timeline.load(index) : Timeline.empty();
             BackupRuntime created = new BackupRuntime(canonicalWorld, binding.worldKey(),
                     binding.vaultKey(), binding.vaultRoot(), timeline);
-            if (Files.exists(index)) {
+            if (Files.isDirectory(created.snapshotRoot)) {
                 SelfHealing.Report report = new SelfHealing().heal(created.snapshotRoot, timeline);
-                if (report.tempFilesDeleted() > 0 || report.filesTruncated() > 0
+                if (report.tempFilesDeleted() > 0 || report.extraFilesCleaned() > 0
+                        || report.filesTruncated() > 0
                         || report.orphanBlocks() > 0 || !report.damagedFiles().isEmpty()) {
-                    LOG.warn("self-heal: temp={} truncated={} orphanBlocks={} damaged={}",
-                            report.tempFilesDeleted(), report.filesTruncated(),
+                    LOG.warn("self-heal: temp={} extraCleaned={} truncated={} orphanBlocks={} damaged={}",
+                            report.tempFilesDeleted(), report.extraFilesCleaned(),
+                            report.filesTruncated(),
                             report.orphanBlocks(), report.damagedFiles());
                 }
             }
@@ -266,10 +271,13 @@ public final class BackupRuntime {
      */
     public void refreshConfig() {
         ConfigHolder.refresh();
-        LOG.info("config{}: enabled={} captureOnRead={} maxKeys={} maxBytes={}",
+        LOG.info("config{}: enabled={} captureOnRead={} extraFiles={} extensions={} excludes={} maxKeys={} maxBytes={}",
                 ConfigHolder.loaded() ? "" : " (defaults; loader has not loaded the file yet)",
                 ConfigHolder.values().bool("backup.enabled"),
                 ConfigHolder.values().bool("backup.captureOnRead"),
+                ConfigHolder.values().bool("backup.copyJson"),
+                ConfigHolder.values().extraFilePolicy().extensions(),
+                ConfigHolder.values().extraFilePolicy().excludes(),
                 ConfigHolder.values().integer("backup.maxChangeSetKeys"),
                 ConfigHolder.values().longValue("backup.maxChangeSetBytes"));
         buffer.configure(ConfigHolder.values().integer("backup.maxChangeSetKeys"),
@@ -285,15 +293,19 @@ public final class BackupRuntime {
         }
         try {
             String slot = "";
+            String extraFingerprint = "";
             for (String line : Files.readAllLines(marker, StandardCharsets.UTF_8)) {
                 if (line.startsWith("slot=")) {
                     slot = line.substring("slot=".length()).trim();
+                } else if (line.startsWith("extraFingerprint=")) {
+                    extraFingerprint = line.substring("extraFingerprint=".length()).trim();
                 }
             }
             if (!slot.isEmpty() && timeline.snapshot(slot) != null) {
                 armedSlot = slot;
                 restoring = true;
                 jsonMaterialized = false;
+                armedExtraFingerprint = extraFingerprint;
                 LOG.warn("restore marker found; re-armed {} before world load", slot);
             } else {
                 LOG.error("restore marker has unknown slot '{}'; manual intervention required", slot);
@@ -544,22 +556,50 @@ public final class BackupRuntime {
         // 新实例读 level.dat 时，旧实例的停服保存已经结束；此时把 JSON 写回磁盘，
         // 早于玩家数据/进度被读取。只做一次。
         if (restoring && !jsonMaterialized && BackupHooks.levelFileName().equals(key)) {
-            materializeJson();
+            materializeExtraFiles();
         }
         return resolve(new TargetKey(key, 0L), Block.TYPE_FILE);
     }
 
-    private void materializeJson() {
-        jsonMaterialized = true;
+    private void materializeExtraFiles() {
         Snapshot target = timeline.snapshot(armedSlot);
         if (target == null) {
-            return;
+            throw new IllegalStateException("restore target disappeared: " + armedSlot);
         }
         try {
-            int count = JsonStore.materialize(worldDir, snapshotRoot, target.generation());
-            LOG.info("restore: materialized {} json file(s) for {}", count, target.slot());
+            ExtraFileStore.Manifest manifest = ExtraFileStore.read(snapshotRoot, target.slot(),
+                    target.generation());
+            ExtraFileStore.RestorePreview preview = ExtraFileStore.preview(worldDir, snapshotRoot,
+                    manifest, ConfigHolder.values().extraFilePolicy());
+            if (!armedExtraFingerprint.isEmpty()
+                    && !armedExtraFingerprint.equals(preview.fingerprint())) {
+                throw new IOException("extra-file restore impact changed after confirmation; "
+                        + "review the new file preview before continuing");
+            }
+            if (armedExtraFingerprint.isEmpty() && preview.needsConfirmation()) {
+                throw new IOException("restore marker has no confirmed extra-file impact; "
+                        + "manual preview and confirmation required");
+            }
+            if (manifest.coverage() == ExtraFileStore.Coverage.LEGACY) {
+                int count = JsonStore.materialize(worldDir, snapshotRoot, target.generation(),
+                        timeline.visibleGenerations(target.slot()),
+                        ConfigHolder.values().extraFilePolicy());
+                LOG.info("restore: materialized {} legacy JSON file(s) for {}", count,
+                        target.slot());
+            } else if (manifest.coverage() == ExtraFileStore.Coverage.FULL) {
+                ExtraFileStore.RestoreReport report = ExtraFileStore.materialize(worldDir,
+                        snapshotRoot, manifest, ConfigHolder.values().extraFilePolicy(),
+                        armedExtraFingerprint);
+                LOG.info("restore: files for {} restored={} deleted={} unchanged={} skipped={}",
+                        target.slot(), report.restored(), report.deleted(), report.unchanged(),
+                        report.skipped());
+            } else {
+                LOG.info("restore: extra-file coverage is OFF for {}", target.slot());
+            }
+            jsonMaterialized = true;
         } catch (IOException | RuntimeException e) {
-            LOG.error("restore: cannot materialize json files: {}", e.toString());
+            LOG.error("restore: cannot materialize extra files: {}", e.toString());
+            throw new IllegalStateException("extra-file restore failed for " + target.slot(), e);
         }
     }
 
@@ -599,51 +639,54 @@ public final class BackupRuntime {
                                     String restoreTarget) throws IOException {
         synchronized (lock) {
             Checkpoint current = checkpoint;
-            JsonStore.Plan json = ConfigHolder.values().bool("backup.copyJson")
-                    ? JsonStore.plan(worldDir, snapshotRoot, current.settings().zstdLevel())
-                    : null;
-            if (buffer.isEmpty() && (json == null || json.isEmpty())) {
-                throw new IOException("no changes captured since the last snapshot");
-            }
-            boolean firstSnapshot = timeline.size() == 0;
-            Checkpoint.ChangeSet changes = buffer.toChangeSet();
-            boolean isDamaged = !damaged.isEmpty();
-            Snapshot snapshot = current.create(changes, new Checkpoint.SnapshotInfo()
-                    .source(source)
-                    .createdBy(createdBy == null ? "" : createdBy)
-                    .displayName(displayName == null ? "" : displayName)
-                    .worldName(worldKey)
-                    .minecraftVersion(MinimalBackup.MINECRAFT)
-                    .engineVersion(MinimalBackup.VERSION)
-                    .extraBytes(json == null ? 0L : json.logicalBytes(),
-                            json == null ? 0L : json.physicalBytes())
-                    .damaged(isDamaged));
-            if (json != null && !json.isEmpty()) {
-                try {
-                    long written = JsonStore.write(snapshotRoot, json, snapshot.slot());
-                    LOG.info("json: {} file(s) changed, {} compressed bytes", json.entries().size(),
-                            written);
-                } catch (IOException | RuntimeException e) {
-                    LOG.error("json capture failed for {}: {}", snapshot.slot(), e.toString());
+            String parentSlot = timeline.head();
+            Snapshot parent = timeline.snapshot(parentSlot);
+            ExtraFilePolicy policy = ConfigHolder.values().extraFilePolicy();
+            boolean extraEnabled = ConfigHolder.values().bool("backup.copyJson");
+            try (ExtraFileStore.Plan extra = ExtraFileStore.prepare(worldDir, snapshotRoot,
+                    parentSlot, parent == null ? 0 : parent.generation(), extraEnabled, policy,
+                    current.settings().zstdLevel())) {
+                if (buffer.isEmpty() && (!extraEnabled || !extra.changed())) {
+                    throw new IOException("no changes captured since the last snapshot");
                 }
+                boolean firstSnapshot = timeline.size() == 0;
+                Checkpoint.ChangeSet changes = buffer.toChangeSet();
+                boolean isDamaged = !damaged.isEmpty();
+                Snapshot snapshot = current.create(changes, new Checkpoint.SnapshotInfo()
+                        .source(source)
+                        .createdBy(createdBy == null ? "" : createdBy)
+                        .displayName(displayName == null ? "" : displayName)
+                        .worldName(worldKey)
+                        .minecraftVersion(MinimalBackup.MINECRAFT)
+                        .engineVersion(MinimalBackup.VERSION)
+                        .extraBytes(extra.logicalBytes(), extra.physicalBytes())
+                        .damaged(isDamaged),
+                        (slot, generation, actualParent) -> ExtraFileStore.publish(snapshotRoot,
+                                extra, slot, generation, actualParent));
+                if (extra.scan() != null) {
+                    LOG.info("extra files: {} captured, {} excluded, {} bytes, {} new compressed bytes",
+                            extra.scan().entries().size(), extra.scan().excludedFiles()
+                                    + extra.scan().excludedDirectories(), extra.logicalBytes(),
+                            extra.physicalBytes());
+                }
+                if (firstSnapshot) {
+                    copyWorldIcon();
+                }
+                buffer.clear();
+                damaged.clear();
+                cowWarned.clear();
+                tables.clear();
+                hasBlock.clear();
+                lastSnapshotMillis = System.currentTimeMillis();
+                // Optional cover: only an integrated/host client installs this hook; a dedicated
+                // server leaves it null and never takes a screenshot.
+                ThumbnailBridge.capture(snapshot.slot(), snapshotRoot);
+                LOG.info("created {} gen={} entries={} logical={} physical={}", snapshot.slot(),
+                        snapshot.generation(), snapshot.entryCount(), snapshot.logicalBytes(),
+                        snapshot.physicalBytes());
+                enforceRetention(restoreTarget);
+                return snapshot;
             }
-            if (firstSnapshot) {
-                copyWorldIcon();
-            }
-            buffer.clear();
-            damaged.clear();
-            cowWarned.clear();
-            tables.clear();
-            hasBlock.clear();
-            lastSnapshotMillis = System.currentTimeMillis();
-            // Optional cover: only an integrated/host client installs this hook; a dedicated
-            // server leaves it null and never takes a screenshot.
-            ThumbnailBridge.capture(snapshot.slot(), snapshotRoot);
-            LOG.info("created {} gen={} entries={} logical={} physical={}", snapshot.slot(),
-                    snapshot.generation(), snapshot.entryCount(), snapshot.logicalBytes(),
-                    snapshot.physicalBytes());
-            enforceRetention(restoreTarget);
-            return snapshot;
         }
     }
 
@@ -898,6 +941,7 @@ public final class BackupRuntime {
         try {
             Files.deleteIfExists(snapshotRoot.resolve(VaultPaths.RESTORE_MARKER_NAME));
             Files.deleteIfExists(snapshotRoot.resolve(VaultPaths.REJOIN_MARKER_NAME));
+            armedExtraFingerprint = "";
         } catch (IOException e) {
             LOG.error("cannot clear restore marker: {}", e.toString());
         }
@@ -938,6 +982,10 @@ public final class BackupRuntime {
     }
 
     public Snapshot prepareRestore(String slot) throws IOException {
+        return prepareRestore(slot, previewExtraFiles(slot).fingerprint());
+    }
+
+    public Snapshot prepareRestore(String slot, String extraFingerprint) throws IOException {
         synchronized (lock) {
             requireRestoreMarker();
             Snapshot target = validateRestoreTarget(slot);
@@ -945,7 +993,7 @@ public final class BackupRuntime {
                     && ConfigHolder.values().bool("restore.autoCheckpointBeforeRestore")) {
                 createSnapshot("pre-restore", "before restore " + slot, "", slot);
             }
-            arm(slot);
+            arm(slot, extraFingerprint);
             return target;
         }
     }
@@ -957,6 +1005,10 @@ public final class BackupRuntime {
     }
 
     public void arm(String slot) throws IOException {
+        arm(slot, previewExtraFiles(slot).fingerprint());
+    }
+
+    public void arm(String slot, String extraFingerprint) throws IOException {
         synchronized (lock) {
             Snapshot target = timeline.snapshot(slot);
             if (target == null) {
@@ -966,14 +1018,20 @@ public final class BackupRuntime {
                 throw new IOException("cannot arm a deleted or damaged snapshot: " + slot);
             }
             requireRestoreMarker();
+            ExtraFileStore.RestorePreview currentImpact = previewExtraFiles(slot);
+            if (extraFingerprint == null || !extraFingerprint.equals(currentImpact.fingerprint())) {
+                throw new IOException("extra-file restore impact changed; preview and confirm again");
+            }
             Path marker = snapshotRoot.resolve(VaultPaths.RESTORE_MARKER_NAME);
             Path rejoin = snapshotRoot.resolve(VaultPaths.REJOIN_MARKER_NAME);
-            byte[] content = ("slot=" + slot + "\nphase=armed\nat="
+            byte[] content = ("slot=" + slot + "\nphase=armed\nextraFingerprint="
+                    + extraFingerprint + "\nat="
                     + System.currentTimeMillis() + "\n").getBytes(StandardCharsets.UTF_8);
             writeMarkersAtomically(marker, rejoin, content);
             armedSlot = slot;
             restoring = true;
             jsonMaterialized = false;
+            armedExtraFingerprint = extraFingerprint;
             coverHits.set(0);
             coverAbsent.set(0);
             passThrough.set(0);
@@ -1082,16 +1140,47 @@ public final class BackupRuntime {
                 verifyTarget(rel, table, subTarget, Block.TYPE_CHUNK, slot, report);
             }
         }
-        long[] jsonCounters = new long[4];
-        List<String> jsonErrors = new ArrayList<>();
-        JsonStore.verify(snapshotRoot, target.generation(), jsonCounters, jsonErrors,
-                Math.max(0, 20 - report.errors.size()));
-        report.targets += jsonCounters[0];
-        report.absent += jsonCounters[1];
-        report.present += jsonCounters[2];
-        report.failures += jsonCounters[3];
-        report.errors.addAll(jsonErrors);
+        try {
+            ExtraFileStore.Manifest manifest = ExtraFileStore.read(snapshotRoot, target.slot(),
+                    target.generation());
+            if (manifest.coverage() == ExtraFileStore.Coverage.LEGACY) {
+                long[] jsonCounters = new long[4];
+                List<String> jsonErrors = new ArrayList<>();
+                JsonStore.verify(snapshotRoot, target.generation(), timeline.visibleGenerations(slot),
+                        jsonCounters, jsonErrors, Math.max(0, 20 - report.errors.size()));
+                report.targets += jsonCounters[0];
+                report.absent += jsonCounters[1];
+                report.present += jsonCounters[2];
+                report.failures += jsonCounters[3];
+                report.errors.addAll(jsonErrors);
+            } else {
+                ExtraFileStore.verify(snapshotRoot, target.slot(), target.generation());
+                report.targets += manifest.entries().size();
+                report.present += manifest.entries().size();
+            }
+        } catch (IOException e) {
+            report.failures++;
+            if (report.errors.size() < 20) {
+                report.errors.add("extra files: " + e.getMessage());
+            }
+        }
         return report;
+    }
+
+    /** Read-only extra-file impact preview for restore confirmation. */
+    public ExtraFileStore.RestorePreview previewExtraFiles(String slot) throws IOException {
+        Snapshot target = timeline.snapshot(slot);
+        if (target == null || target.tombstone()) {
+            throw new IOException("unknown or deleted snapshot: " + slot);
+        }
+        ExtraFileStore.Manifest manifest = ExtraFileStore.read(snapshotRoot, target.slot(),
+                target.generation());
+        return ExtraFileStore.preview(worldDir, snapshotRoot, manifest,
+                ConfigHolder.values().extraFilePolicy());
+    }
+
+    public String restoreWorldIdentity() {
+        return worldDir.toString();
     }
 
     private void verifyTarget(String rel, BlockTable table, long subTarget, int subTargetType,
@@ -1119,12 +1208,10 @@ public final class BackupRuntime {
             if (armedSlot != null) {
                 throw new IOException("cannot compact while a restore is armed: " + armedSlot);
             }
+            int removed = ExtraFileStore.collectGarbage(snapshotRoot, timeline);
             Compactor.Report report = new Compactor(snapshotRoot, timeline).compact();
-            Set<Integer> live = timeline.liveGenerations();
-            int oldestLive = live.isEmpty() ? Integer.MAX_VALUE : Collections.min(live);
-            int removed = JsonStore.collectGarbage(snapshotRoot, oldestLive);
             if (removed > 0) {
-                LOG.info("json gc: removed {} old version(s)", removed);
+                LOG.info("extra-file gc: removed {} unreferenced object(s)", removed);
             }
             return report;
         }
@@ -1134,6 +1221,7 @@ public final class BackupRuntime {
         armedSlot = null;
         restoring = false;
         jsonMaterialized = false;
+        armedExtraFingerprint = "";
         Files.deleteIfExists(snapshotRoot.resolve(VaultPaths.RESTORE_MARKER_NAME));
         Files.deleteIfExists(snapshotRoot.resolve(VaultPaths.REJOIN_MARKER_NAME));
         LOG.info("restore disarmed; coverHits={} coverAbsent={} pass={}", coverHits.get(),

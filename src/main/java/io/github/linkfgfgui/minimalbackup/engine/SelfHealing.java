@@ -21,6 +21,7 @@ public final class SelfHealing {
         private int filesTruncated;
         private long bytesTruncated;
         private long orphanBlocks;
+        private int extraFilesCleaned;
         private final List<String> damagedFiles = new ArrayList<>();
 
         public int tempFilesDeleted() {
@@ -39,6 +40,10 @@ public final class SelfHealing {
             return orphanBlocks;
         }
 
+        public int extraFilesCleaned() {
+            return extraFilesCleaned;
+        }
+
         public List<String> damagedFiles() {
             return new ArrayList<>(damagedFiles);
         }
@@ -50,6 +55,7 @@ public final class SelfHealing {
         if (snapshotRoot == null || !Files.isDirectory(snapshotRoot)) {
             return report;
         }
+        report.extraFilesCleaned = ExtraFileStore.heal(snapshotRoot, timeline);
         List<Path> files = new ArrayList<>();
         try (Stream<Path> walk = Files.walk(snapshotRoot)) {
             walk.filter(Files::isRegularFile).sorted().forEach(files::add);

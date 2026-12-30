@@ -29,7 +29,7 @@ public final class TestConfigSchema {
             }
         }
 
-        eq(16L, ConfigSchema.options(ConfigSchema.Side.SERVER).stream()
+        eq(18L, ConfigSchema.options(ConfigSchema.Side.SERVER).stream()
                 .filter(option -> option.key().startsWith("backup.")).count(), "backup keys");
         eq(4L, ConfigSchema.options(ConfigSchema.Side.SERVER).stream()
                 .filter(option -> option.key().startsWith("restore.")).count(), "restore keys");
@@ -43,6 +43,16 @@ public final class TestConfigSchema {
         eq(-1, values.integer("backup.keyframeInterval"), "keyframes disabled by default");
         check(values.bool("backup.captureOnRead"), "captureOnRead default");
         check(!values.bool("backup.copyJson"), "copyJson off by default");
+        eq(java.util.List.of("json"), values.strings("backup.extraFileExtensions"),
+                "default extra-file extensions");
+        eq(java.util.List.of("datapacks/**", "serverconfig/**", "generated/**"),
+                values.strings("backup.extraFileExcludes"), "default extra-file excludes");
+        values.set("backup.extraFileExtensions", java.util.List.of(".JSON", "snbt", "json"));
+        eq(java.util.List.of("json", "snbt"), values.extraFilePolicy().extensions(),
+                "extension normalization and de-duplication");
+        values.set("backup.extraFileExtensions", java.util.List.of("", "json"));
+        eq(java.util.List.of("json", "snbt"), values.extraFilePolicy().extensions(),
+                "invalid extension list preserves last valid policy");
         check(!values.bool("debug.logEveryCow"), "logEveryCow default");
 
         eq(22, values.set("backup.zstdLevel", 99), "clamp high");

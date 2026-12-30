@@ -1,5 +1,6 @@
 package io.github.linkfgfgui.minimalbackup.config;
 
+import io.github.linkfgfgui.minimalbackup.engine.ExtraFilePolicy;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -22,7 +23,8 @@ public final class ConfigSchema {
         BOOL,
         INT,
         LONG,
-        ENUM
+        ENUM,
+        STRING_LIST
     }
 
     /**
@@ -94,7 +96,13 @@ public final class ConfigSchema {
         list.add(new Option("backup.fullBaseline", Type.BOOL, false, 0, 0, Side.SERVER,
                 "Optional read-only import of every world file as the first block."));
         list.add(new Option("backup.copyJson", Type.BOOL, false, 0, 0, Side.SERVER,
-                "Copy world-subdirectory *.json files (advancements, stats) as whole-file zstd copies without diff; off by default."));
+                "Enable recursive extra-file snapshots (legacy key name; off by default)."));
+        list.add(new Option("backup.extraFileExtensions", Type.STRING_LIST,
+                ExtraFilePolicy.DEFAULT_EXTENSIONS, 0, 0, Side.SERVER,
+                "File extensions captured recursively when backup.copyJson is enabled. Values are case-insensitive and match the final filename extension."));
+        list.add(new Option("backup.extraFileExcludes", Type.STRING_LIST,
+                ExtraFilePolicy.DEFAULT_EXCLUDES, 0, 0, Side.SERVER,
+                "World-relative exclusion globs; * matches within one path segment and ** matches zero or more segments. Replace the full list when editing."));
         list.add(new Option("backup.captureOnRead", Type.BOOL, true, 0, 0, Side.SERVER,
                 "Capture the first read of a target. Disable only for debugging: every first write then pays a COW read."));
         list.add(new Option("backup.retentionKeep", Type.INT, 1000, 1, 1_000_000, Side.SERVER,
@@ -136,4 +144,5 @@ public final class ConfigSchema {
 
         return Collections.unmodifiableList(list);
     }
+
 }

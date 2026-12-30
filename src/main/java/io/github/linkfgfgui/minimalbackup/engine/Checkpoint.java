@@ -25,6 +25,11 @@ public final class Checkpoint {
     private final Timeline timeline;
     private final EngineSettings settings;
 
+    @FunctionalInterface
+    public interface BeforePublish {
+        void publish(String slot, int generation, String parentSlot) throws IOException;
+    }
+
     public Checkpoint(Path snapshotRoot, Timeline timeline, EngineSettings settings) {
         if (snapshotRoot == null || timeline == null || settings == null) {
             throw new IllegalArgumentException("null checkpoint input");
@@ -186,6 +191,12 @@ public final class Checkpoint {
 
     /** 写入一次建点；返回已提交的快照节点。 */
     public Snapshot create(ChangeSet changes, SnapshotInfo info) throws IOException {
+        return create(changes, info, null);
+    }
+
+    /** Writes any companion snapshot data before the timeline index publishes the slot. */
+    public Snapshot create(ChangeSet changes, SnapshotInfo info, BeforePublish beforePublish)
+            throws IOException {
         if (changes == null) {
             throw new IllegalArgumentException("null change set");
         }
@@ -374,6 +385,9 @@ public final class Checkpoint {
                     .physicalBytes(physicalBytes + metadata.extraPhysicalBytes)
                     .build();
             String previousHead = timeline.head();
+            if (beforePublish != null) {
+                beforePublish.publish(slot, generation, previousHead);
+            }
             timeline.add(snapshot);
             timeline.setHead(slot);
             try {

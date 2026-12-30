@@ -3,6 +3,7 @@ package io.github.linkfgfgui.minimalbackup.server;
 import io.github.linkfgfgui.minimalbackup.config.ConfigHolder;
 import io.github.linkfgfgui.minimalbackup.config.RestartMode;
 import io.github.linkfgfgui.minimalbackup.engine.Compactor;
+import io.github.linkfgfgui.minimalbackup.engine.ExtraFileStore;
 import io.github.linkfgfgui.minimalbackup.engine.Log;
 import io.github.linkfgfgui.minimalbackup.engine.Snapshot;
 import io.github.linkfgfgui.minimalbackup.ui.BackupRequest;
@@ -136,9 +137,22 @@ public final class BackupService {
 
         void validateBeforeFlush(String slot) throws IOException;
 
+        default ExtraFileStore.RestorePreview extraFilePreview(String slot) throws IOException {
+            return new ExtraFileStore.RestorePreview(ExtraFileStore.Coverage.OFF, 0, 0, 0, 0,
+                    0, List.of(), false, "off");
+        }
+
+        default String restoreWorldIdentity() throws IOException {
+            return "";
+        }
+
         void saveEverything();
 
         Snapshot prepareRestore(String slot) throws IOException;
+
+        default Snapshot prepareRestore(String slot, String extraFingerprint) throws IOException {
+            return prepareRestore(slot);
+        }
 
         List<P> players();
 
@@ -193,7 +207,7 @@ public final class BackupService {
                         "A restore is already armed and waiting for restart");
             }
             gateway.validateBeforeFlush(slot);
-            plan = resolvePlan(gateway, slot);
+            plan = resolvePlan(gateway, slot, gateway.extraFilePreview(slot));
         } catch (PlanRejectedException rejected) {
             return BackupResponse.fail(rejected.code, rejected.getMessage());
         } catch (IOException | RuntimeException e) {
@@ -216,9 +230,17 @@ public final class BackupService {
                     "Restart strategy changed since confirmation. " + plan.describeForPrompt(),
                     List.of());
         }
-        if (pending == null && plan.requiresManualStart()) {
+        boolean confirmedPreview = gui && expectedPlanToken.equals(plan.token())
+                || pending != null && pending.token().equals(plan.token());
+        if (plan.extraFiles().needsConfirmation() && !confirmedPreview) {
             rememberConfirm(actor, plan);
             return new BackupResponse(false, gui ? plan.changedCode() : "confirm-required",
+                    "Review the file impact and confirm again. " + plan.describeForPrompt(),
+                    List.of());
+        }
+        if (pending == null && plan.requiresManualStart() && !gui) {
+            rememberConfirm(actor, plan);
+            return new BackupResponse(false, "confirm-required",
                     "External restart needs a fresh confirmation. " + plan.describeForPrompt(),
                     List.of());
         }
@@ -236,10 +258,20 @@ public final class BackupService {
                     return BackupResponse.fail("restore-in-progress",
                             "A restore is already armed and waiting for restart");
                 }
-                gateway.validateBeforeFlush(slot);
                 // D3: flush queued writes before the pre-restore checkpoint.
                 gateway.saveEverything();
-                target = gateway.prepareRestore(slot);
+                gateway.validateBeforeFlush(slot);
+                if (plan.extraFiles().coverage() != ExtraFileStore.Coverage.OFF) {
+                    RestorePlan refreshed = resolvePlan(gateway, slot,
+                            gateway.extraFilePreview(slot));
+                    if (!plan.token().equals(refreshed.token())) {
+                        rememberConfirm(actor, refreshed);
+                        return new BackupResponse(false, refreshed.changedCode(),
+                                "The restore impact changed after saving the world. Review and confirm "
+                                        + "again. " + refreshed.describeForPrompt(), List.of());
+                    }
+                }
+                target = gateway.prepareRestore(slot, plan.extraFiles().fingerprint());
             } catch (IOException | RuntimeException e) {
                 return BackupResponse.fail("restore", "Restore failed: " + e.getMessage());
             }
@@ -374,14 +406,18 @@ public final class BackupService {
         }
     }
 
-    private static <P> RestorePlan resolvePlan(RestoreGateway<P> gateway, String slot) {
+    private static <P> RestorePlan resolvePlan(RestoreGateway<P> gateway, String slot,
+                                                ExtraFileStore.RestorePreview extraFiles)
+            throws IOException {
+        String worldIdentity = gateway.restoreWorldIdentity();
         if (gateway.isSingleplayer()) {
             return RestorePlan.of(slot, ConfigHolder.values().restartMode(),
-                    RestorePlan.EffectiveMode.LOCAL_RELOAD, false, "");
+                    RestorePlan.EffectiveMode.LOCAL_RELOAD, false, "", worldIdentity, extraFiles);
         }
         RestartMode configured = ConfigHolder.values().restartMode();
         if (configured == RestartMode.EXTERNAL) {
-            return RestorePlan.of(slot, configured, RestorePlan.EffectiveMode.EXTERNAL, true, "");
+            return RestorePlan.of(slot, configured, RestorePlan.EffectiveMode.EXTERNAL, true, "",
+                    worldIdentity, extraFiles);
         }
         String reason = null;
         if (!gateway.hasRestarter()) {
@@ -399,9 +435,10 @@ public final class BackupService {
                         "Cannot restore with restore.restartMode=IN_PROCESS: " + reason);
             }
             return RestorePlan.of(slot, configured, RestorePlan.EffectiveMode.EXTERNAL, true,
-                    reason);
+                    reason, worldIdentity, extraFiles);
         }
-        return RestorePlan.of(slot, configured, RestorePlan.EffectiveMode.IN_PROCESS, false, "");
+        return RestorePlan.of(slot, configured, RestorePlan.EffectiveMode.IN_PROCESS, false, "",
+                worldIdentity, extraFiles);
     }
 
     private static final class PlanRejectedException extends RuntimeException {
@@ -544,6 +581,16 @@ public final class BackupService {
         }
 
         @Override
+        public ExtraFileStore.RestorePreview extraFilePreview(String slot) throws IOException {
+            return runtime(server).previewExtraFiles(slot);
+        }
+
+        @Override
+        public String restoreWorldIdentity() throws IOException {
+            return runtime(server).restoreWorldIdentity();
+        }
+
+        @Override
         public void saveEverything() {
             server.saveEverything(true, true, true);
         }
@@ -551,6 +598,11 @@ public final class BackupService {
         @Override
         public Snapshot prepareRestore(String slot) throws IOException {
             return runtime(server).prepareRestore(slot);
+        }
+
+        @Override
+        public Snapshot prepareRestore(String slot, String extraFingerprint) throws IOException {
+            return runtime(server).prepareRestore(slot, extraFingerprint);
         }
 
         @Override

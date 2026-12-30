@@ -15,15 +15,21 @@ public final class TestJsonWiring {
         Path world = HookTestSupport.world(gameDir, "JsonWorld");
         Files.createDirectories(world.resolve("advancements"));
         Files.createDirectories(world.resolve("stats"));
+        Files.createDirectories(world.resolve("ftbquests/nested"));
         byte[] a1 = bytes("{\"a\":1}");
         byte[] b1 = bytes("{\"b\":1}");
         byte[] a2 = bytes("{\"a\":2}");
+        byte[] quest1 = bytes("{progress:1}");
         byte[] icon = new byte[]{1, 2, 3, 4};
         Files.write(world.resolve("advancements/p.json"), a1);
         Files.write(world.resolve("stats/p.json"), b1);
+        Files.write(world.resolve("ftbquests/nested/team.snbt"), quest1);
         Files.write(world.resolve("icon.png"), icon);
 
-        Object previous = ConfigHolder.values().set("backup.copyJson", true);
+        Object previous = ConfigHolder.values().bool("backup.copyJson");
+        Object oldExtensions = ConfigHolder.values().strings("backup.extraFileExtensions");
+        ConfigHolder.values().set("backup.copyJson", true);
+        ConfigHolder.values().set("backup.extraFileExtensions", java.util.List.of("json", "snbt"));
         try {
             BackupRuntime runtime = BackupRuntime.init(world);
             Path root = runtime.snapshotRoot();
@@ -31,10 +37,8 @@ public final class TestJsonWiring {
             // 只有 JSON 变化、NBT 缓冲区为空，仍然建点。
             Snapshot s1 = runtime.createSnapshot("test", "json only");
             HookTestSupport.eq("S1", s1.slot(), "json-only snapshot");
-            HookTestSupport.check(Files.isRegularFile(root.resolve("advancements/p.json/S1.zst")),
-                    "advancements copy");
-            HookTestSupport.check(Files.isRegularFile(root.resolve("stats/p.json/S1.zst")),
-                    "stats copy");
+            HookTestSupport.eq(3, io.github.linkfgfgui.minimalbackup.engine.ExtraFileStore
+                    .read(root, "S1", 1).entries().size(), "recursive JSON and SNBT manifest");
             HookTestSupport.check(Files.isRegularFile(root.resolve("icon.png")),
                     "icon copied at first snapshot");
             HookTestSupport.eq(icon.length,
@@ -47,8 +51,9 @@ public final class TestJsonWiring {
             Files.write(world.resolve("advancements/p.json"), a2);
             Snapshot s2 = runtime.createSnapshot("test", "json changed");
             HookTestSupport.eq("S2", s2.slot(), "second snapshot");
-            HookTestSupport.check(Files.isRegularFile(root.resolve("advancements/p.json/S2.zst")),
-                    "changed copy at S2");
+            HookTestSupport.check(io.github.linkfgfgui.minimalbackup.engine.ExtraFileStore
+                    .read(root, "S2", 2).entries().containsKey("advancements/p.json"),
+                    "changed recursive entry at S2");
 
             // 回滚到 S1：level.dat 的读取触发 JSON 物化。
             runtime.arm("S1");
@@ -56,6 +61,9 @@ public final class TestJsonWiring {
             HookTestSupport.check(java.util.Arrays.equals(a1,
                     Files.readAllBytes(world.resolve("advancements/p.json"))),
                     "S1 json restored");
+            HookTestSupport.check(java.util.Arrays.equals(quest1,
+                    Files.readAllBytes(world.resolve("ftbquests/nested/team.snbt"))),
+                    "nested SNBT restored");
             runtime.disarm();
 
             runtime.arm("S2");
@@ -71,6 +79,7 @@ public final class TestJsonWiring {
             HookTestSupport.eq(0L, report.failures, "verify has no failures");
         } finally {
             ConfigHolder.values().set("backup.copyJson", previous);
+            ConfigHolder.values().set("backup.extraFileExtensions", oldExtensions);
         }
     }
 

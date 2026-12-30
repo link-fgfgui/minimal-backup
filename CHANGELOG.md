@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Recursive extra-file capture for configured JSON/SNBT-style files. New snapshots use per-slot
+  FULL/OFF manifests and SHA-256-addressed Zstd objects, committed before the timeline index.
+  Legacy JSON snapshots remain readable. The transition config keeps `backup.copyJson` as the
+  off-by-default switch and defaults the extension list to JSON; this does not flip the feature on.
 - 1.21.4 Fabric/NeoForge nodes, using the 1.21.4 `DimensionDataStorage` write hooks. UILib has
   no 1.21.4 build, so this node keeps commands and chat but has no time-tree GUI.
 - 26.3 Fabric/NeoForge nodes, ported to `SavedDataStorage`, `ValueOutput` player data,

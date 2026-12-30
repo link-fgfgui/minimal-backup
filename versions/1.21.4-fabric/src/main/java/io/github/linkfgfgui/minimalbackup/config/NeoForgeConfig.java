@@ -45,6 +45,7 @@ public final class NeoForgeConfig {
                         ((Number) option.defaultValue()).longValue(),
                         (long) option.min(), (long) option.max());
                 case ENUM -> defineEnum(builder, option.key(), (Enum<?>) option.defaultValue());
+                case STRING_LIST -> defineStringList(builder, option.key(), option.defaultValue());
             };
             VALUES.put(option.key(), value);
         }
@@ -55,6 +56,13 @@ public final class NeoForgeConfig {
     private static <E extends Enum<E>> ModConfigSpec.EnumValue<E> defineEnum(
             ModConfigSpec.Builder builder, String key, Enum<?> defaultValue) {
         return builder.defineEnum(key, (E) defaultValue);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static ModConfigSpec.ConfigValue<?> defineStringList(ModConfigSpec.Builder builder,
+            String key, Object defaultValue) {
+        return builder.defineList(key, (java.util.List<String>) defaultValue,
+                value -> value instanceof String);
     }
 
     public static void reload() {

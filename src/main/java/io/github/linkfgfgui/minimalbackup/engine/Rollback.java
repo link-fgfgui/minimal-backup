@@ -77,6 +77,21 @@ public final class Rollback {
                 restoreWholeFile(key, table, target.slot(), report);
             }
         }
+        ExtraFileStore.Manifest extra = ExtraFileStore.read(snapshotRoot, target.slot(),
+                target.generation());
+        if (extra.coverage() == ExtraFileStore.Coverage.FULL) {
+            ExtraFilePolicy policy = ExtraFilePolicy.compile(extra.extensions(), extra.excludes());
+            ExtraFileStore.RestoreReport files = ExtraFileStore.materialize(targetDir, snapshotRoot,
+                    extra, policy);
+            report.filesRestored += files.restored();
+            report.filesDeleted += files.deleted();
+            report.filesSkipped += files.skipped();
+        } else if (extra.coverage() == ExtraFileStore.Coverage.LEGACY) {
+            int restored = JsonStore.materialize(targetDir, snapshotRoot, target.generation(),
+                    timeline.visibleGenerations(target.slot()), ExtraFilePolicy.compile(
+                            ExtraFilePolicy.DEFAULT_EXTENSIONS, ExtraFilePolicy.DEFAULT_EXCLUDES));
+            report.filesRestored += restored;
+        }
         return report;
     }
 

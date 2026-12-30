@@ -1,7 +1,11 @@
 package io.github.linkfgfgui.minimalbackup.config;
 
 import io.github.linkfgfgui.minimalbackup.engine.EngineSettings;
+import io.github.linkfgfgui.minimalbackup.engine.ExtraFilePolicy;
 import io.github.linkfgfgui.minimalbackup.engine.Log;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -16,11 +20,14 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class ConfigValues {
     // Config reloads may run on a loader thread while the server thread reads values.
     private final Map<String, Object> values = new ConcurrentHashMap<>();
+    private volatile ExtraFilePolicy extraFilePolicy;
 
     public ConfigValues() {
         for (ConfigSchema.Option option : ConfigSchema.options()) {
             values.put(option.key(), option.defaultValue());
         }
+        extraFilePolicy = ExtraFilePolicy.compile(strings("backup.extraFileExtensions"),
+                strings("backup.extraFileExcludes"));
     }
 
     /** A fresh holder with all defaults. */
@@ -55,18 +62,62 @@ public final class ConfigValues {
         return enumValue("restore.restartMode", RestartMode.class);
     }
 
+    public List<String> strings(String key) {
+        Object value = values.get(key);
+        if (value instanceof List<?> list) {
+            List<String> result = new ArrayList<>(list.size());
+            for (Object item : list) {
+                if (item instanceof String text) {
+                    result.add(text);
+                }
+            }
+            return Collections.unmodifiableList(result);
+        }
+        @SuppressWarnings("unchecked")
+        List<String> fallback = (List<String>) defaultFor(key);
+        return fallback;
+    }
+
+    public ExtraFilePolicy extraFilePolicy() {
+        return extraFilePolicy;
+    }
+
     /**
      * Stores one value, clamping numerics and rejecting unknown keys.
      *
      * @return the value actually stored
      */
-    public Object set(String key, Object rawValue) {
+    public synchronized Object set(String key, Object rawValue) {
         ConfigSchema.Option option = ConfigSchema.find(key);
         if (option == null) {
             throw new IllegalArgumentException("unknown config key: " + key);
         }
-        Object stored = coerce(option, rawValue);
-        values.put(key, stored);
+        Object stored;
+        try {
+            stored = coerce(option, rawValue);
+        } catch (IllegalArgumentException e) {
+            Log.LOGGER.error("config {} rejected; preserving previous extra-file policy: {}",
+                    key, e.getMessage());
+            return values.get(key);
+        }
+        if (option.type() == ConfigSchema.Type.STRING_LIST) {
+            try {
+                List<String> candidate = castStrings(stored);
+                List<String> extensions = key.equals("backup.extraFileExtensions")
+                        ? candidate : strings("backup.extraFileExtensions");
+                List<String> excludes = key.equals("backup.extraFileExcludes")
+                        ? candidate : strings("backup.extraFileExcludes");
+                ExtraFilePolicy validated = ExtraFilePolicy.compile(extensions, excludes);
+                values.put(key, stored);
+                extraFilePolicy = validated;
+            } catch (IllegalArgumentException e) {
+                Log.LOGGER.error("config {} rejected; preserving previous extra-file policy: {}",
+                        key, e.getMessage());
+                return values.get(key);
+            }
+        } else {
+            values.put(key, stored);
+        }
         return stored;
     }
 
@@ -96,7 +147,28 @@ public final class ConfigValues {
                 yield option.defaultValue();
             }
             case ENUM -> coerceEnum(option, rawValue);
+            case STRING_LIST -> coerceStrings(option, rawValue);
         };
+    }
+
+    private static Object coerceStrings(ConfigSchema.Option option, Object rawValue) {
+        if (!(rawValue instanceof List<?> list)) {
+            throw new IllegalArgumentException("config " + option.key() + " must be a string list");
+        }
+        List<String> result = new ArrayList<>(list.size());
+        for (Object item : list) {
+            if (!(item instanceof String text)) {
+                throw new IllegalArgumentException("config " + option.key()
+                        + " contains a non-string list item");
+            }
+            result.add(text);
+        }
+        return Collections.unmodifiableList(result);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<String> castStrings(Object value) {
+        return (List<String>) value;
     }
 
     private static Object coerceEnum(ConfigSchema.Option option, Object rawValue) {

@@ -60,6 +60,12 @@ final class TestJsonStore {
         TestSupport.check(Files.isRegularFile(root.resolve("advancements/b.json/S2.absent")),
                 "advancements absent at S2");
 
+        // A legacy branch with no generation-2 copy must inherit from its own visible ancestors.
+        TestSupport.eq(2, JsonStore.materialize(world, root, 2, java.util.Set.of(1)),
+                "legacy branch resolves only visible ancestor versions");
+        TestSupport.bytesEq(a1, Files.readAllBytes(world.resolve("stats/a.json")),
+                "side branch does not read S2 value");
+
         Files.deleteIfExists(world.resolve("stats/a.json"));
         TestSupport.eq(2, JsonStore.materialize(world, root, 1), "materialized S1");
         TestSupport.bytesEq(a1, Files.readAllBytes(world.resolve("stats/a.json")),

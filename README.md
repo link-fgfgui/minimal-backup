@@ -10,6 +10,8 @@ A lightweight Minecraft backup mod that saves **per-chunk/file Zstd deltas** ins
 | **26.3** | ✅ | — | ✅ |
 
 > *Architecture details can be found in `docs/DESIGN_NOTES.md`.*
+>
+> **开发计划与实机测试 / Development plan and in-game tests:** [docs/NEXT_PLAN.md](docs/NEXT_PLAN.md)
 
 **Runtime dependencies:** Fabric builds require **ForgeConfigAPIPort**; Forge and NeoForge use
 their built-in config systems. **UILib** is optional client-side and is not needed on dedicated
@@ -18,7 +20,7 @@ servers.
 ## Key Features
 
 * **Delta Storage (Space-First):** Tracks individual chunks and `.dat` files in append-only `.zpack` archives. The first block is a full copy; subsequent blocks are Zstd dictionary deltas. Untouched chunks take zero space.
-* **Fast, Copy-Free Restores:** Restoring does not unzip files beforehand. It intercepts game reads to serve snapshot data directly, falling through to disk for untouched data.
+* **Sparse NBT Restores:** NBT data is served through read interception, falling through to disk for untouched targets. Configured extra files are restored to disk before the replacement world loads.
 * **In-Process Server Swap:** On dedicated servers, restoring boots a fresh server instance in the same JVM while holding player connections open with a heartbeat. Modded clients reconnect automatically. Integrated (single-player) servers use the same connection hold while the old server stops, then the client quietly reloads the world, so the vanilla "connection lost" screen never appears.
 * **Server-Side & Optional UI:** Vanilla clients can join freely. Modded clients can press **`F9`** (or `/backup ui` in single-player) for the visual **Time Tree**; it needs **UILib** (`0.3.6` on 1.20.1, `9.0.0` on 1.21.1, `22.1.0` on 26.3; UILib has no 1.21.4 build, so 1.21.4 is command/chat only). Without it the client shows a chat hint and `/backup` commands still work. Players below permission level 2 get a read-only tree: list and status are available, while create/restore/rename/delete/verify are disabled and the server rejects those requests. A second key binding, **unbound by default**, creates a snapshot immediately using the default timestamp title; bind it in the vanilla controls screen if you want one-key backups.
 
@@ -28,7 +30,7 @@ servers.
 /backup create [name]            # Create a manual snapshot
 /backup list                     # List snapshots
 /backup status                   # Show runtime & vault status
-/backup restore <slot> [confirm] # Preview the restart plan, then confirm the restore
+/backup restore <slot> [confirm] # Preview restart and extra-file impact, then confirm
 /backup disarm                   # Cancel a pending restore
 /backup delete <slot>            # Soft-delete (tombstone) a snapshot
 /backup rename <slot> <name>     # Rename a snapshot
@@ -50,12 +52,14 @@ When a restore requires an external restart, preview it with `/backup restore <s
 * **Configs:** `config/minimalbackup-server.toml` and `config/minimalbackup-client.toml`.
   * **Triggers:** Auto-backup on world unload (`triggerOnUnload=true`) or timer (`triggerOnInterval` + `intervalMinutes`).
   * **Retention & Compression:** Configure `retentionKeep`, `retentionMaxBytes`, and `zstdLevel`.
-  * **Scope:** Enable `fullBaseline` to import untouched worlds, or `copyJson` to include `advancements/` and `stats/`.
+  * Enable `fullBaseline` to import untouched worlds. `backup.copyJson` keeps its old name for config compatibility and enables recursive snapshots of ordinary files. `backup.extraFileExtensions` defaults to `["json"]`; add `"snbt"` to include FTB data. `backup.extraFileExcludes` defaults to `["datapacks/**", "serverconfig/**", "generated/**"]`. The exclusion list replaces the whole default list when edited, so keep these three entries when adding another rule. Patterns use `/`; `*` matches within one path segment and `**` matches zero or more segments.
+  * `backup.copyJson` is off by default. Existing `copyJson=false` stays off; `copyJson=true` now scans nested JSON files too. This transition build does not rename or infer the old setting. An enabled file snapshot is a full inventory of its configured scope; restoring it can delete matching files created after that snapshot. Review the file scope before using restores on an existing world.
   * **Dedicated Server Restart Mode (`restore.restartMode`):** `AUTO` (default: in-process replacement when preflight succeeds, otherwise warns and falls back to normal shutdown), `IN_PROCESS` (refuse before arming if safe replacement is unavailable), or `EXTERNAL` (write `restore.marker` and stop normally without spawning a new JVM; automatic restart depends on your external supervisor or start script). Single-player and LAN worlds ignore this setting.
 
 ## Limitations (Non-Goals)
 
-* **NBT Pipeline Only:** `datapacks/`, `serverconfig/`, and custom non-NBT mod databases are ignored. (`advancements/*.json` and `stats/*.json` require `backup.copyJson=true`).
+* **Mod Files:** `datapacks/`, `serverconfig/`, and `generated/` are excluded by default. Other recursive JSON files can be captured with `backup.copyJson=true`. SNBT and other extensions require adding them to `backup.extraFileExtensions`. Database, log and NBT region extensions are blocked from this generic file store.
+* **Extra-file restore recovery:** File snapshots are written before NBT snapshot publication and verified before restore. Restore previews report added, replaced, deleted, unchanged, and skipped files; deletion and partial-coverage risks require a matching confirmation. A durable multi-file recovery journal is still missing. Keep `backup.copyJson=false` until that journal and real-server validation are available.
 * **Local & Version-Locked:** Backups are local only (`<gameDir>/mbackups`) and cannot be restored across different Minecraft versions.
 * **Vanilla Client Reconnect:** Vanilla clients can play normally, but must manually click "Reconnect" after a dedicated server restore.
 
@@ -68,7 +72,11 @@ java -cp <mod.jar> engine.cli.Main list     <gameDir> <worldKey>              # 
 java -cp <mod.jar> engine.cli.Main rollback <gameDir> <worldKey> <slot> <dir> # Rebuild world into <dir>
 java -cp <mod.jar> engine.cli.Main compact  <gameDir> <worldKey>              # Run garbage collection
 java -cp <mod.jar> engine.cli.Main heal     <gameDir> <worldKey>              # Clean up interrupted writes
+java -cp <mod.jar> engine.cli.Main scan-extra <worldDir> [extensions] [excludes] # Read-only scope report
 ```
+
+`rollback` applies the target's extra-file manifest as well as its NBT snapshot. Stop the server
+before using the offline CLI. Older snapshots retain their legacy JSON-only behavior.
 
 ## Building & Publishing
 

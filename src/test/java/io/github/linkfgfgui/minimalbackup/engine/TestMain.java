@@ -25,6 +25,10 @@ public final class TestMain {
         System.out.println("[PASS] E10 End-to-end + CLI");
         TestJsonStore.run();
         System.out.println("[PASS] E11 JsonStore");
+        TestExtraFilePolicy.run();
+        System.out.println("[PASS] E16 ExtraFilePolicy");
+        TestExtraFileStore.run();
+        System.out.println("[PASS] E17 ExtraFileStore");
         TestRegionRollback.run();
         System.out.println("[PASS] E12 Anvil region rollback");
         TestNbt.run();

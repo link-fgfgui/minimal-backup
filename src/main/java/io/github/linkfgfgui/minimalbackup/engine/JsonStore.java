@@ -11,6 +11,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 非 NBT 的 JSON 文件：整文件 zstd，不做差分，不参与块链。
@@ -122,9 +123,25 @@ public final class JsonStore {
      * @return 实际写入/删除的文件数
      */
     public static int materialize(Path worldDir, Path snapshotRoot, int targetGen) throws IOException {
+        return materialize(worldDir, snapshotRoot, targetGen, null);
+    }
+
+    /** Materialize only legacy versions whose generations are on the target's parent chain. */
+    public static int materialize(Path worldDir, Path snapshotRoot, int targetGen,
+                                  Set<Integer> visibleGenerations) throws IOException {
+        return materialize(worldDir, snapshotRoot, targetGen, visibleGenerations, null);
+    }
+
+    /** Materialize legacy JSON under the target ancestry and current path protection policy. */
+    public static int materialize(Path worldDir, Path snapshotRoot, int targetGen,
+                                  Set<Integer> visibleGenerations, ExtraFilePolicy currentPolicy)
+            throws IOException {
         int applied = 0;
         for (String key : knownKeys(snapshotRoot)) {
-            Version version = latestVersion(snapshotRoot, key, targetGen);
+            if (currentPolicy != null && !currentPolicy.includes(key)) {
+                continue;
+            }
+            Version version = latestVersion(snapshotRoot, key, targetGen, visibleGenerations);
             if (version == null) {
                 continue;
             }
@@ -150,9 +167,16 @@ public final class JsonStore {
     /** 校验目标代次可见的 JSON 副本；计数合并进调用方的报告。 */
     public static void verify(Path snapshotRoot, int targetGen, long[] counters,
                               List<String> errors, int maxErrors) throws IOException {
+        verify(snapshotRoot, targetGen, null, counters, errors, maxErrors);
+    }
+
+    /** Verify only legacy versions visible from the target slot's ancestor chain. */
+    public static void verify(Path snapshotRoot, int targetGen, Set<Integer> visibleGenerations,
+                              long[] counters, List<String> errors, int maxErrors)
+            throws IOException {
         for (String key : knownKeys(snapshotRoot)) {
             try {
-                Version version = latestVersion(snapshotRoot, key, targetGen);
+                Version version = latestVersion(snapshotRoot, key, targetGen, visibleGenerations);
                 if (version == null) {
                     continue;
                 }
@@ -363,10 +387,16 @@ public final class JsonStore {
     /** 不大于 {@code maxGen} 的最新版本；{@code null} 表示没有可用副本。 */
     private static Version latestVersion(Path snapshotRoot, String key, int maxGen)
             throws IOException {
+        return latestVersion(snapshotRoot, key, maxGen, null);
+    }
+
+    private static Version latestVersion(Path snapshotRoot, String key, int maxGen,
+                                         Set<Integer> visibleGenerations) throws IOException {
         List<VersionFile> files = versionFiles(versionDir(snapshotRoot, key));
         VersionFile chosen = null;
         for (VersionFile file : files) {
-            if (file.generation <= maxGen) {
+            if (file.generation <= maxGen && (visibleGenerations == null
+                    || visibleGenerations.contains(file.generation))) {
                 chosen = file;
             }
         }

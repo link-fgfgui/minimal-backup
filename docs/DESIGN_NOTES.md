@@ -14,6 +14,7 @@ To keep the code maintainable and testable, it is strictly divided into three la
   * **NBT Alignment + Zstd Deltas**: When saving a new version of a chunk, it aligns the NBT tree and uses the previous version as a Zstd compression dictionary—storing **only the byte differences (deltas)**, verified by XXH64 hashes.
 * **Git-like Timeline**: Backups are "Snapshots." If you restore to an older snapshot and keep playing, the timeline **branches**.
 * **Crash-Safe**: `index.properties` is replaced atomically and acts as the **only commit point**. If the server crashes mid-backup, the uncommitted data blocks are simply ignored and cleaned up later by Garbage Collection (`gc`).
+* **Extra Files**: JSON, SNBT and configured extensions use `extra/` manifests and SHA-256-addressed Zstd objects, separate from `.zpack` blocks. Each slot records `FULL`, `OFF` or legacy coverage plus its frozen rules. New objects and the manifest are published before `index.properties`; the index remains the snapshot commit point. Existing JSON stores remain readable and are kept conservatively by GC.
 
 #### How Data is Captured (Zero-Lag Interception)
 The mod uses **7 Mixin hooks** to intercept Minecraft's native read/write pipelines (chunks, entities, POI, `SavedData`, player data, and `level.dat`):
@@ -21,8 +22,8 @@ The mod uses **7 Mixin hooks** to intercept Minecraft's native read/write pipeli
 * **Batched I/O**: Normal gameplay writes never hit the backup disk immediately. Changes sit in RAM and are only compressed and flushed to disk during a **Checkpoint** (triggered by a timer, world unload, manual command, or when the RAM buffer hits 64 MB).
 
 #### How Restores Work (Lazy Serving + Hot Server Swap)
-Restoring a backup does **not** unzip files back into the world folder before starting:
-* **Intercepting Reads**: When a restore is armed, the mod intercepts Minecraft's disk reads. If the requested chunk/file is in the snapshot, the mod serves the snapshot data directly into memory; if not, it lets Minecraft read the untouched file from the disk. Once loaded, it forces a standard world save (`saveEverything`) to make the restored state permanent on disk.
+NBT restore still uses read interception. A new-format extra-file snapshot is verified and materialized before the replacement world reads `level.dat`; current exclusions and extensions protect paths outside the target scope. A full target inventory can remove newer files inside that scope.
+* **Intercepting Reads**: When a restore is armed, the mod intercepts NBT reads. If a requested NBT target is in the snapshot, it serves snapshot data directly into memory; otherwise it lets Minecraft read the untouched file from disk. Once loaded, it forces a standard world save (`saveEverything`) to make NBT state permanent on disk.
 * **Dedicated Server "Hot Swap"**: On multiplayer servers, restoring doesn't shut down the JVM process or kick players. A dummy packet listener **holds player connections open and sends keep-alive heartbeats** while the mod spins down the old `DedicatedServer` instance and boots a fresh one in the background. Players are seamlessly reconnected once the new world is ready. On single-player the same hold keeps the local memory connection alive while the integrated server stops; the client then closes it quietly and reopens the world, avoiding the vanilla disconnect screen.
 
 #### UI, Commands, and Offline CLI
@@ -32,7 +33,7 @@ Restoring a backup does **not** unzip files back into the world folder before st
 
 #### Deliberate Limitations (What it *Doesn't* Do)
 * **External Edits**: If you edit the world with the mod disabled or with an external tool, the mod detects it (via a `level.dat` SHA-256 hash check) and logs a warning, but won't re-scan the whole world to fix the gap.
-* **Out-of-Scope Files**: It only hooks the NBT pipeline (plus optional whole-file copies for `advancements/*.json` and `stats/*.json`). It ignores `datapacks/`, `serverconfig/`, and custom non-NBT files created by other mods.
+* **Extra-file restore is transitional**: `backup.copyJson` remains the compatibility switch and is off by default. Current defaults capture only JSON and exclude `datapacks/`, `serverconfig/`, and `generated/`. Restore previews report file impact and bind confirmation to the current scope and deletion set, but restore is not yet protected by a durable multi-file transaction journal. Keep capture disabled on live worlds until recovery journaling and the planned real-server tests are complete.
 
 ## Licensing
 

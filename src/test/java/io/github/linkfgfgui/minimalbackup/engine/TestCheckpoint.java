@@ -21,6 +21,7 @@ final class TestCheckpoint {
             bulkDeltas(dir);
             neverKeyframes(dir);
             crash(dir);
+            companionPublishFailure(dir);
             branching(dir);
             branchNoOp(dir);
             branchAbsent(dir);
@@ -322,6 +323,34 @@ final class TestCheckpoint {
         SelfHealing.Report report = new SelfHealing().heal(snapshotRoot, reloaded);
         TestSupport.check(report.orphanBlocks() >= 1, "orphan reported");
         TestSupport.eq(0, report.filesTruncated(), "clean file not truncated");
+    }
+
+    /** A failed companion publish must leave the timeline and its only commit point untouched. */
+    private static void companionPublishFailure(Path dir) throws IOException {
+        Path snapshotRoot = dir.resolve("companion-failure/minimalbackup_snapshots");
+        Timeline timeline = Timeline.empty();
+        Checkpoint checkpoint = new Checkpoint(snapshotRoot, timeline, TestSupport.SETTINGS);
+        byte[] data = TestSupport.text("checkpoint data");
+        try {
+            checkpoint.create(new Checkpoint.ChangeSet().put("level.dat", 0L, data),
+                    new Checkpoint.SnapshotInfo().source("test"), (slot, generation, parent) -> {
+                        TestSupport.eq("S1", slot, "companion receives allocated slot");
+                        TestSupport.eq(1, generation, "companion receives generation");
+                        TestSupport.eq("", parent, "companion receives parent");
+                        throw new IOException("injected companion publish failure");
+                    });
+            throw new AssertionError("companion publish failure accepted");
+        } catch (IOException expected) {
+            TestSupport.check(expected.getMessage().contains("injected"),
+                    "companion failure propagated");
+        }
+        TestSupport.eq(0, timeline.size(), "failed companion is not visible in timeline");
+        TestSupport.eq("", timeline.head(), "failed companion leaves head untouched");
+        TestSupport.check(!Files.exists(snapshotRoot.resolve(VaultPaths.INDEX_FILE_NAME)),
+                "failed companion does not publish index");
+        Snapshot retry = checkpoint.create(new Checkpoint.ChangeSet(),
+                new Checkpoint.SnapshotInfo().source("test"));
+        TestSupport.eq("S2", retry.slot(), "failed generation is not reused in memory");
     }
 
     /**

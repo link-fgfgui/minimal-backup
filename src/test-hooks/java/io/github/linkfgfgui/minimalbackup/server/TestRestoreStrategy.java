@@ -3,6 +3,7 @@ package io.github.linkfgfgui.minimalbackup.server;
 import io.github.linkfgfgui.minimalbackup.config.ConfigHolder;
 import io.github.linkfgfgui.minimalbackup.config.RestartMode;
 import io.github.linkfgfgui.minimalbackup.engine.Snapshot;
+import io.github.linkfgfgui.minimalbackup.engine.ExtraFileStore;
 import io.github.linkfgfgui.minimalbackup.ui.BackupResponse;
 import java.util.ArrayList;
 import java.util.List;
@@ -26,6 +27,7 @@ public final class TestRestoreStrategy {
             testExternalMode();
             testMissingConfirmation();
             testStrategyChangeForcesReconfirm();
+            testExtraFileImpactRequiresPreview();
             testSingleplayerIgnoresRestartMode();
         } finally {
             ConfigHolder.values().set("restore.restartMode", RestartMode.AUTO);
@@ -204,6 +206,45 @@ public final class TestRestoreStrategy {
         }
     }
 
+    private static void testExtraFileImpactRequiresPreview() {
+        BackupService.clearPendingConfirmsForTest();
+        StrategyGateway gw = new StrategyGateway(true, null);
+        ExtraFileStore.RestorePreview first = filePreview(1, "scope-a");
+        ExtraFileStore.RestorePreview changed = filePreview(2, "scope-b");
+        gw.extraPreviews.add(first); // direct confirm
+        gw.extraPreviews.add(first); // explicit preview
+        gw.extraPreviews.add(first); // confirm preflight
+        gw.extraPreviews.add(changed); // post-save recheck
+
+        BackupResponse direct = BackupService.restore(gw, "S1", true, "", "file-risk");
+        HookTestSupport.eq("confirm-required", direct.code(), "file deletion requires preview");
+        HookTestSupport.eq(0, gw.saveCalls, "direct file-risk confirm does not flush");
+
+        BackupResponse preview = BackupService.restore(gw, "S1", false, "", "file-risk");
+        HookTestSupport.check(preview.ok(), "file-impact preview succeeds");
+        HookTestSupport.contains(preview.message(), "delete=1", "deletion count displayed");
+        BackupResponse changedPlan = BackupService.restore(gw, "S1", true, "", "file-risk");
+        HookTestSupport.contains(changedPlan.code(), "plan-changed|LOCAL_RELOAD|",
+                "deletion set changes after save require a new preview");
+        HookTestSupport.eq(0, gw.haltCalls, "changed file plan does not halt old server");
+        HookTestSupport.eq(0, gw.prepareCalls, "changed file plan does not arm restore");
+
+        gw.extraPreviews.add(changed); // new explicit preview
+        gw.extraPreviews.add(changed); // confirmation preflight
+        gw.extraPreviews.add(changed); // post-save recheck
+        BackupResponse fresh = BackupService.restore(gw, "S1", false, "", "file-risk");
+        HookTestSupport.contains(fresh.message(), "delete=2", "fresh preview displays expanded set");
+        BackupResponse exec = BackupService.restore(gw, "S1", true, "", "file-risk");
+        HookTestSupport.check(exec.ok(), "fresh file-impact preview authorizes restore");
+        HookTestSupport.eq(1, gw.haltCalls, "confirmed file plan halts once");
+        BackupService.clearPendingConfirmsForTest();
+    }
+
+    private static ExtraFileStore.RestorePreview filePreview(int deletes, String fingerprint) {
+        return new ExtraFileStore.RestorePreview(ExtraFileStore.Coverage.FULL, 1, 1, deletes, 0,
+                0, List.of("stats/new.json"), false, fingerprint);
+    }
+
     private static final class TestPlayer {
         final String name;
         final boolean supported;
@@ -222,6 +263,8 @@ public final class TestRestoreStrategy {
         final List<String> signaled = new ArrayList<>();
         final List<String> held = new ArrayList<>();
         final List<String> disconnected = new ArrayList<>();
+        final List<ExtraFileStore.RestorePreview> extraPreviews = new ArrayList<>();
+        int extraPreviewIndex;
         int preflightCalls;
         int saveCalls;
         int prepareCalls;
@@ -262,6 +305,16 @@ public final class TestRestoreStrategy {
 
         @Override
         public void validateBeforeFlush(String slot) {
+        }
+
+        @Override
+        public ExtraFileStore.RestorePreview extraFilePreview(String slot) {
+            int selected = Math.min(extraPreviewIndex, extraPreviews.size() - 1);
+            extraPreviewIndex++;
+            return extraPreviews.isEmpty()
+                    ? new ExtraFileStore.RestorePreview(ExtraFileStore.Coverage.OFF, 0, 0, 0, 0,
+                            0, List.of(), false, "off")
+                    : extraPreviews.get(selected);
         }
 
         @Override
