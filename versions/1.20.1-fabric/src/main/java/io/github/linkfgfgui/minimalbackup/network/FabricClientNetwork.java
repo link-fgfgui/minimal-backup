@@ -6,22 +6,12 @@ import io.netty.buffer.Unpooled;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.network.FriendlyByteBuf;
 
-/** Client half of the restore signal on Fabric 1.20.1. */
+/** Client half of the UI service protocol on Fabric 1.20.1. */
 public final class FabricClientNetwork {
     private FabricClientNetwork() {
     }
 
     public static void register() {
-        ClientPlayNetworking.registerGlobalReceiver(RestoreSignalPayload.ID,
-                (client, handler, buf, responseSender) -> {
-                    RestoreSignalPayload payload = RestoreSignalPayload.decode(buf);
-                    client.execute(() -> UiBridge.acceptRestoreSignal(payload.slot()));
-                });
-        ClientPlayNetworking.registerGlobalReceiver(RestoreReadyPayload.ID,
-                (client, handler, buf, responseSender) -> {
-                    RestoreReadyPayload payload = RestoreReadyPayload.decode(buf);
-                    client.execute(() -> UiBridge.acceptRestoreReady(payload.slot()));
-                });
         ClientPlayNetworking.registerGlobalReceiver(BackupResponseMessage.ID,
                 (client, handler, buf, responseSender) -> {
                     BackupResponseMessage message = BackupResponseMessage.decode(buf);

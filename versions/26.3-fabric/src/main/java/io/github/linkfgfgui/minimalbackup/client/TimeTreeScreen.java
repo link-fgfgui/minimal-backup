@@ -388,24 +388,13 @@ public final class TimeTreeScreen extends AbstractScreen {
     }
 
     private void openRestorePlanDialog(String slot, String code, boolean changed) {
-        String[] parts = code.split("\\|", 4);
+        String[] parts = code.split("\\|", 3);
         String mode = parts.length > 1 ? parts[1] : "";
         String token = parts.length > 2 ? parts[2] : "";
-        String reason = parts.length > 3 ? parts[3] : "";
-        Component body;
-        if ("IN_PROCESS".equals(mode)) {
-            body = Component.translatable("minimalbackup.ui.dialog.restore.message.in_process",
-                    label(slot));
-        } else if ("EXTERNAL".equals(mode)) {
-            body = reason.isEmpty()
-                    ? Component.translatable("minimalbackup.ui.dialog.restore.message.external",
-                            label(slot))
-                    : Component.translatable(
-                            "minimalbackup.ui.dialog.restore.message.external_fallback",
-                            label(slot), reason);
-        } else {
-            body = Component.translatable("minimalbackup.ui.dialog.restore.message", label(slot));
-        }
+        Component body = "EXTERNAL".equals(mode)
+                ? Component.translatable("minimalbackup.ui.dialog.restore.message.external",
+                        label(slot))
+                : Component.translatable("minimalbackup.ui.dialog.restore.message", label(slot));
         if (changed) {
             body = Component.translatable("minimalbackup.ui.dialog.restore.changed", body);
         }

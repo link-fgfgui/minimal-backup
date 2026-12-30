@@ -136,13 +136,15 @@ tasks {
             register("uilib_range", sc.properties["mod.uilib_range"])
             register("neo_version_range",
                     sc.properties["deps.neo_version_range"])
+            val logoKey = if (sc.current.parsed >= "26.1") "iconFile" else "logoFile"
+            register("logo_entry", "$logoKey = \"assets/${sc.properties.get<String>("mod.id")}/icon.png\"")
         }
 
         filesMatching("META-INF/neoforge.mods.toml") { expand(props) }
 
         val mixinJava = "JAVA_${requiredJava.majorVersion}"
         filesMatching("*.mixins.json") {
-            if (name != props["mixin_config"] && name != props["mixin_config_extra"]) exclude()
+            if (name != props["mixin_config"]) exclude()
             else expand("java" to mixinJava, "refmap" to "")
         }
         exclude("fabric.mod.json", "META-INF/mods.toml")

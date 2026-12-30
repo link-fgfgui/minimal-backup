@@ -5,23 +5,15 @@
   "compatibilityLevel": "${java}",
   "mixins": [
     "ChunkStorageAccess",
-    "ConnectionAccess",
-    "DedicatedServerAccess",
-    "DedicatedServerSettingsAccess",
     "IOWorkerMixin",
     "LevelStorageAccessMixin",
     "LevelStorageSourceMixin",
-    "MinecraftServerAccess",
     "PlayerDataStorageMixin",
     "RegionFileStorageAccess",
     "RegionFileStorageMixin",
     "SavedDataStorageMixin",
-    "ServerCommonPacketListenerAccess",
-    "ServerConnectionListenerAccess",
-    "ServerMainMixin",
     "LevelChunkMixin",
-    "ServerRestoreMixin",
-    "UtilMixin"
+    "ServerRestoreMixin"
   ],
   "client": [],
   "injectors": {

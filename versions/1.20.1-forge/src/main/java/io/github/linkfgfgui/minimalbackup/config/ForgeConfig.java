@@ -44,18 +44,11 @@ public final class ForgeConfig {
                 case LONG -> builder.defineInRange(option.key(),
                         ((Number) option.defaultValue()).longValue(),
                         (long) option.min(), (long) option.max());
-                case ENUM -> defineEnum(builder, option.key(), (Enum<?>) option.defaultValue());
                 case STRING_LIST -> defineStringList(builder, option.key(), option.defaultValue());
             };
             VALUES.put(option.key(), value);
         }
         return builder.build();
-    }
-
-    @SuppressWarnings("unchecked")
-    private static <E extends Enum<E>> ForgeConfigSpec.EnumValue<E> defineEnum(
-            ForgeConfigSpec.Builder builder, String key, Enum<?> defaultValue) {
-        return builder.defineEnum(key, (E) defaultValue);
     }
 
     @SuppressWarnings("unchecked")

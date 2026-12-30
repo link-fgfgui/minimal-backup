@@ -32,9 +32,7 @@ public final class HookTestMain {
         TestRestoreTransaction.run(gameDir);
         System.out.println("[PASS] P0 RestoreTransaction");
         TestRestartContextAndVault.run(gameDir);
-        System.out.println("[PASS] P1 RestartContextAndVault");
-        TestRestartLifecycle.run();
-        System.out.println("[PASS] RestartLifecycle");
+        System.out.println("[PASS] P1 VaultOwnership");
         TestRestoreStrategy.run();
         System.out.println("[PASS] P2 RestoreStrategy");
         System.out.println("HOOK TESTS PASSED in " + ((System.nanoTime() - start) / 1_000_000L) + " ms");

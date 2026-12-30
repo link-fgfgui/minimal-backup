@@ -10,9 +10,7 @@ import io.github.linkfgfgui.minimalbackup.network.ForgeNetwork;
 import io.github.linkfgfgui.minimalbackup.server.UiBridge;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.screens.ConnectScreen;
 import net.minecraft.client.gui.screens.TitleScreen;
-import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.minecraft.network.chat.Component;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.RegisterKeyMappingsEvent;
@@ -41,8 +39,7 @@ public final class MinimalBackupForgeClient {
         public static void onClientSetup(FMLClientSetupEvent event) {
             ThumbnailCapture.install();
             UiBridge.requestSender = ForgeNetwork::sendRequest;
-            UiBridge.restoreSignal = RestoreReconnect::arm;
-            UiBridge.restoreReady = RestoreReconnect::ready;
+            UiBridge.localReload = RestoreReconnect::arm;
             UiBridge.responseConsumer = response -> {
                 if (!response.ok()) {
                     RestoreReconnect.cancel();
@@ -67,11 +64,6 @@ public final class MinimalBackupForgeClient {
             });
             RestoreReconnect.worldOpener = id -> Minecraft.getInstance().createWorldOpenFlows()
                     .loadLevel(new TitleScreen(), id);
-            RestoreReconnect.serverConnector = data -> {
-                Minecraft client = Minecraft.getInstance();
-                ConnectScreen.startConnecting(new TitleScreen(), client,
-                        ServerAddress.parseString(data.ip), data, false);
-            };
         }
 
         @SubscribeEvent

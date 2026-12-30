@@ -23,15 +23,12 @@ public final class TestConfigSchema {
                 check(value >= option.min() && value <= option.max(),
                         "default out of range for " + option.key());
                 check(option.min() <= option.max(), "bad range for " + option.key());
-            } else if (option.type() == ConfigSchema.Type.ENUM) {
-                check(option.defaultValue() instanceof Enum<?>,
-                        "enum default required for " + option.key());
             }
         }
 
         eq(18L, ConfigSchema.options(ConfigSchema.Side.SERVER).stream()
                 .filter(option -> option.key().startsWith("backup.")).count(), "backup keys");
-        eq(4L, ConfigSchema.options(ConfigSchema.Side.SERVER).stream()
+        eq(3L, ConfigSchema.options(ConfigSchema.Side.SERVER).stream()
                 .filter(option -> option.key().startsWith("restore.")).count(), "restore keys");
         eq(1, ConfigSchema.options(ConfigSchema.Side.CLIENT).size(), "client keys");
         check(ConfigSchema.options(ConfigSchema.Side.CLIENT).stream()
@@ -76,14 +73,10 @@ public final class TestConfigSchema {
         eq(3, restored.zstdLevel(), "engine level restored");
         eq(-1, restored.keyframeInterval(), "engine keyframes disabled");
 
-        eq(RestartMode.AUTO, values.restartMode(), "restartMode default AUTO");
-        eq(RestartMode.EXTERNAL, values.set("restore.restartMode", RestartMode.EXTERNAL),
-                "restartMode enum set");
-        eq(RestartMode.EXTERNAL, values.restartMode(), "restartMode stored EXTERNAL");
-        eq(RestartMode.IN_PROCESS, values.set("restore.restartMode", "in_process"),
-                "restartMode string coercion");
-        eq(RestartMode.AUTO, values.set("restore.restartMode", "BOGUS"),
-                "restartMode invalid falls back to AUTO");
+        // Legacy restore.restartMode key must be silently ignored.
+        eq(null, values.set("restore.restartMode", "AUTO"), "legacy restartMode ignored");
+        eq(null, values.set("restore.restartMode", "BOGUS"), "legacy restartMode bogus ignored");
+        check(ConfigSchema.find("restore.restartMode") == null, "restartMode removed from schema");
     }
 
     private static void check(boolean condition, String message) {

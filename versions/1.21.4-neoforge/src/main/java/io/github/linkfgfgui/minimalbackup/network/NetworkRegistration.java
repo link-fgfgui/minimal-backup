@@ -41,11 +41,5 @@ public final class NetworkRegistration {
         registrar.playToClient(BackupResponsePayload.TYPE, BackupResponsePayload.STREAM_CODEC,
                 (payload, context) -> context.enqueueWork(
                         () -> UiBridge.acceptResponse(payload.response())));
-        registrar.playToClient(RestoreSignalPayload.TYPE, RestoreSignalPayload.STREAM_CODEC,
-                (payload, context) -> context.enqueueWork(
-                        () -> UiBridge.acceptRestoreSignal(payload.slot())));
-        registrar.playToClient(RestoreReadyPayload.TYPE, RestoreReadyPayload.STREAM_CODEC,
-                (payload, context) -> context.enqueueWork(
-                        () -> UiBridge.acceptRestoreReady(payload.slot())));
     }
 }

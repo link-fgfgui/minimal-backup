@@ -9,7 +9,7 @@ displayName = "${name}"
 version = "${version}"
 authors = "${authors}"
 description = "${description}"
-logoFile = "assets/${id}/icon.png"
+${logo_entry}
 
 [[mixins]]
 config = "${mixin_config}"

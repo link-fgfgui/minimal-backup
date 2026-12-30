@@ -31,7 +31,7 @@ if [ -z "$MC_JAR" ]; then
     if (( tested > 0 )); then exit 0; fi
 fi
 if [ -z "$MC_JAR" ] || [ ! -f "$MC_JAR" ]; then
-    echo "no Minecraft artifact found; run ./gradlew :1.21.1-neoforge:createMinecraftArtifacts" >&2
+    echo "no Minecraft artifact found; run gradle :1.21.1-neoforge:createMinecraftArtifacts" >&2
     exit 1
 fi
 
@@ -39,8 +39,7 @@ ZSTD_JAR="${ZSTD_JAR:-$(find_jar com.github.luben 'zstd-jni-*.jar')}"
 MIXIN_JAR="${MIXIN_JAR:-$(find "$HOME/.gradle/caches/modules-2/files-2.1" -name 'sponge-mixin-*.jar' \
     ! -name '*sources*' ! -name '*javadoc*' 2>/dev/null | sort -V | tail -n 1 || true)}"
 ANNOTATIONS_JAR="${ANNOTATIONS_JAR:-$(find_jar org.jetbrains 'annotations-*.jar')}"
-# The shared tree also holds the platform mixins (ConnectionAccess, UtilMixin) and RestoreHold,
-# which needs netty because Connection extends a netty handler.
+# Minecraft networking classes pulled in via BackupService/ServerPlayer reference netty types.
 NETTY_CP="$(find "$HOME/.gradle/caches/modules-2/files-2.1/io.netty" -name 'netty-*.jar' \
     ! -name '*sources*' ! -name '*javadoc*' 2>/dev/null | sort | tr '\n' ':' || true)"
 manifest="$(dirname "$MC_JAR")/../../tmp/createMinecraftArtifacts/nfrt_artifact_manifest.properties"

@@ -55,7 +55,7 @@ for node in "${NODES[@]}"; do
     case "$node" in
         26.3-*)
             check "$node" LevelChunkMixin "setUnsavedListener"
-            check "$node" ServerRestoreMixin "runServer saveEverything"
+            check "$node" ServerRestoreMixin "saveEverything"
             check "$node" SavedDataStorageMixin "readSavedData readTagFromDisk collectDirtyTagsToSave tryWrite"
             ;;
         1.21.4-*)

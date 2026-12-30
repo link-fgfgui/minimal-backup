@@ -40,7 +40,7 @@ public final class TestProtocol {
             check(back.snapshots().get(0).name().equals("名字"), "unicode name");
         }
 
-        for (String mode : List.of("EXTERNAL", "IN_PROCESS", "LOCAL_RELOAD")) {
+        for (String mode : List.of("EXTERNAL", "LOCAL_RELOAD")) {
             BackupResponse armed = new BackupResponse(true, "armed|" + mode, "", List.of());
             UiText.Line line = UiText.lines(BackupRequest.Action.RESTORE, "S2", armed).get(0);
             String suffix = mode.equals("LOCAL_RELOAD") ? "local" : mode.toLowerCase(java.util.Locale.ROOT);

@@ -13,9 +13,7 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.screens.ConnectScreen;
 import net.minecraft.client.gui.screens.TitleScreen;
-import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.minecraft.network.chat.Component;
 
 /** Client-only setup: key bindings and the restore re-entry hooks. 1.21.4 has no UILib build. */
@@ -28,8 +26,7 @@ public final class MinimalBackupFabricClient implements ClientModInitializer {
         ThumbnailCapture.install();
         FabricNetwork.registerClient();
         UiBridge.requestSender = FabricNetwork::sendRequest;
-        UiBridge.restoreSignal = RestoreReconnect::arm;
-        UiBridge.restoreReady = RestoreReconnect::ready;
+        UiBridge.localReload = RestoreReconnect::arm;
         UiBridge.responseConsumer = response -> {
             if (!response.ok()) {
                 RestoreReconnect.cancel();
@@ -45,11 +42,6 @@ public final class MinimalBackupFabricClient implements ClientModInitializer {
         });
         RestoreReconnect.worldOpener = id -> Minecraft.getInstance().createWorldOpenFlows()
                 .openWorld(id, () -> Minecraft.getInstance().setScreen(new TitleScreen()));
-        RestoreReconnect.serverConnector = data -> {
-            Minecraft client = Minecraft.getInstance();
-            ConnectScreen.startConnecting(new TitleScreen(), client,
-                    ServerAddress.parseString(data.ip), data, false, null);
-        };
         com.mojang.blaze3d.platform.InputConstants.Key key = ClientOptions.defaultTimeTreeKey();
         timeTree = KeyBindingHelper.registerKeyBinding(new KeyMapping(
                 "key.minimalbackup.time_tree", key.getType(), key.getValue(),

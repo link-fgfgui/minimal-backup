@@ -8,8 +8,7 @@ import java.nio.file.Path;
 
 /**
  * P1 tests: cross-{@code --universe} vault ownership isolation, refusal of ambiguous or
- * conflicting vaults, spaces in paths, {@link ServerRestartContext} guards against empty worlds
- * and path mismatches, and {@link StartupFlags} capture semantics.
+ * conflicting vaults, legacy ownership verification, and spaces in paths.
  */
 public final class TestRestartContextAndVault {
     private TestRestartContextAndVault() {
@@ -20,8 +19,6 @@ public final class TestRestartContextAndVault {
         testAmbiguousAndConflictingVaults(gameDir);
         testDefaultLegacyOwnership(gameDir);
         testSpacesInPaths(gameDir);
-        testRestartContextValidation(gameDir);
-        testStartupFlags();
     }
 
     private static void testCrossUniverseIsolation(Path gameDir) throws Exception {
@@ -132,8 +129,6 @@ public final class TestRestartContextAndVault {
     private static void testSpacesInPaths(Path gameDir) throws Exception {
         Path universe = gameDir.resolve("my universe");
         Path world = createWorld(universe.resolve("my world"));
-        Path props = universe.resolve("custom server.properties");
-        Files.writeString(props, "server-port=25565\n", StandardCharsets.UTF_8);
 
         BackupRuntime runtime = BackupRuntime.init(world);
         HookTestSupport.check(runtime.vaultKey().startsWith("my world__"),
@@ -143,72 +138,6 @@ public final class TestRestartContextAndVault {
         Snapshot snap = runtime.createSnapshot("test", "with spaces");
         runtime.arm(snap.slot());
         runtime.disarm();
-
-        ServerRestartContext ctx = new ServerRestartContext(gameDir, props, universe, universe,
-                "my world", world, 25570, 25565, false, "127.0.0.1", true, true, "srv-space");
-        ctx.validateBeforeStart();
-    }
-
-    private static void testRestartContextValidation(Path gameDir) throws Exception {
-        Path universe = gameDir.resolve("uni-ctx");
-        Path world = createWorld(universe.resolve("ctx-world"));
-        Path otherWorld = createWorld(universe.resolve("other-world"));
-        Path props = universe.resolve("server.properties");
-        Files.writeString(props, "server-port=25565\n", StandardCharsets.UTF_8);
-
-        // Valid context with --port override, dynamicPort, safeMode, demo, serverId.
-        ServerRestartContext valid = new ServerRestartContext(gameDir, props, universe, universe,
-                "ctx-world", world, 25570, 25565, true, "0.0.0.0", true, true, "srv-1");
-        valid.validateBeforeStart();
-
-        // Missing server.properties rejected.
-        ServerRestartContext missingProps = new ServerRestartContext(gameDir,
-                universe.resolve("missing.properties"), universe, universe,
-                "ctx-world", world, 25570, 25565, false, "", false, false, "srv-1");
-        HookTestSupport.expectIOException(missingProps::validateBeforeStart,
-                "server.properties not found", "missing properties rejected");
-
-        // Path mismatch (universe/levelId != actualWorldDir) rejected.
-        ServerRestartContext mismatch = new ServerRestartContext(gameDir, props, universe, universe,
-                "ctx-world", otherWorld, 25570, 25565, false, "", false, false, "srv-1");
-        HookTestSupport.expectIOException(mismatch::validateBeforeStart,
-                "path mismatch", "mismatched world path rejected");
-
-        // Empty world directory without level.dat rejected (forbids creating an empty world).
-        Path emptyWorld = universe.resolve("empty-world");
-        Files.createDirectories(emptyWorld);
-        ServerRestartContext empty = new ServerRestartContext(gameDir, props, universe, universe,
-                "empty-world", emptyWorld, 25570, 25565, false, "", false, false, "srv-1");
-        HookTestSupport.expectIOException(empty::validateBeforeStart,
-                "empty world", "missing level data rejected");
-
-        // Invalid port rejected.
-        ServerRestartContext badPort = new ServerRestartContext(gameDir, props, universe, universe,
-                "ctx-world", world, 0, 0, true, "", false, false, "srv-1");
-        HookTestSupport.expectIOException(badPort::validateBeforeStart,
-                "invalid effective server port", "zero port rejected");
-    }
-
-    private static void testStartupFlags() {
-        StartupFlags.resetForTest();
-        try {
-            RestoreSwap.swapping = true;
-            StartupFlags.recordDedicatedSafeMode(true);
-            HookTestSupport.check(!StartupFlags.safeModeCaptured(),
-                    "restart ignored before initial capture");
-
-            RestoreSwap.swapping = false;
-            StartupFlags.recordDedicatedSafeMode(true);
-            HookTestSupport.check(StartupFlags.safeModeCaptured(), "captured once");
-            HookTestSupport.check(StartupFlags.dedicatedSafeMode(), "safeMode=true recorded");
-
-            StartupFlags.recordDedicatedSafeMode(false);
-            HookTestSupport.check(StartupFlags.dedicatedSafeMode(),
-                    "subsequent calls do not overwrite captured flag");
-        } finally {
-            RestoreSwap.swapping = false;
-            StartupFlags.resetForTest();
-        }
     }
 
     private static Path createWorld(Path worldDir) throws Exception {

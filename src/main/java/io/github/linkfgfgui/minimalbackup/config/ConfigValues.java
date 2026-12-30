@@ -6,7 +6,6 @@ import io.github.linkfgfgui.minimalbackup.engine.Log;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -50,18 +49,6 @@ public final class ConfigValues {
         return value instanceof Number number ? number.longValue() : ((Number) defaultFor(key)).longValue();
     }
 
-    public <E extends Enum<E>> E enumValue(String key, Class<E> enumType) {
-        Object value = values.get(key);
-        if (enumType.isInstance(value)) {
-            return enumType.cast(value);
-        }
-        return enumType.cast(defaultFor(key));
-    }
-
-    public RestartMode restartMode() {
-        return enumValue("restore.restartMode", RestartMode.class);
-    }
-
     public List<String> strings(String key) {
         Object value = values.get(key);
         if (value instanceof List<?> list) {
@@ -88,6 +75,10 @@ public final class ConfigValues {
      * @return the value actually stored
      */
     public synchronized Object set(String key, Object rawValue) {
+        if ("restore.restartMode".equals(key)) {
+            // Silently ignore the removed legacy dedicated-server restart-mode option.
+            return null;
+        }
         ConfigSchema.Option option = ConfigSchema.find(key);
         if (option == null) {
             throw new IllegalArgumentException("unknown config key: " + key);
@@ -146,7 +137,6 @@ public final class ConfigValues {
                 }
                 yield option.defaultValue();
             }
-            case ENUM -> coerceEnum(option, rawValue);
             case STRING_LIST -> coerceStrings(option, rawValue);
         };
     }
@@ -169,25 +159,6 @@ public final class ConfigValues {
     @SuppressWarnings("unchecked")
     private static List<String> castStrings(Object value) {
         return (List<String>) value;
-    }
-
-    private static Object coerceEnum(ConfigSchema.Option option, Object rawValue) {
-        Enum<?> fallback = (Enum<?>) option.defaultValue();
-        Class<?> enumClass = fallback.getDeclaringClass();
-        if (enumClass.isInstance(rawValue)) {
-            return rawValue;
-        }
-        if (rawValue instanceof String text) {
-            String normalized = text.trim().toUpperCase(Locale.ROOT);
-            for (Object constant : enumClass.getEnumConstants()) {
-                if (((Enum<?>) constant).name().equals(normalized)) {
-                    return constant;
-                }
-            }
-        }
-        Log.LOGGER.warn("config {}={} invalid enum value; using {}", option.key(),
-                rawValue, fallback.name());
-        return fallback;
     }
 
     private static long clampNumber(ConfigSchema.Option option, Number number) {

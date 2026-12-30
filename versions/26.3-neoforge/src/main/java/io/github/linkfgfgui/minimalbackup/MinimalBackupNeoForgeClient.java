@@ -11,9 +11,7 @@ import io.github.linkfgfgui.minimalbackup.network.BackupRequestPayload;
 import io.github.linkfgfgui.minimalbackup.server.UiBridge;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.screens.ConnectScreen;
 import net.minecraft.client.gui.screens.TitleScreen;
-import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.minecraft.network.chat.Component;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -39,8 +37,7 @@ public final class MinimalBackupNeoForgeClient {
         ThumbnailCapture.install();
         UiBridge.requestSender = request ->
                 ClientPacketDistributor.sendToServer(new BackupRequestPayload(request));
-        UiBridge.restoreSignal = RestoreReconnect::arm;
-        UiBridge.restoreReady = RestoreReconnect::ready;
+        UiBridge.localReload = RestoreReconnect::arm;
         UiBridge.responseConsumer = response -> {
             if (!response.ok()) {
                 RestoreReconnect.cancel();
@@ -60,11 +57,6 @@ public final class MinimalBackupNeoForgeClient {
             }
             client.createWorldOpenFlows().openWorld(id,
                     () -> io.github.linkfgfgui.minimalbackup.client.ClientScreens.open(new TitleScreen()));
-        };
-        RestoreReconnect.serverConnector = data -> {
-            Minecraft client = Minecraft.getInstance();
-            ConnectScreen.startConnecting(new TitleScreen(), client,
-                    ServerAddress.parseString(data.ip), data, false, null);
         };
         // UILib is optional: without it the client shows a chat hint and commands still work.
         UiBridge.opener = () -> Minecraft.getInstance()

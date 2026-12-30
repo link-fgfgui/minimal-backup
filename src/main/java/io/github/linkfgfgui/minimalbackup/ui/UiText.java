@@ -63,7 +63,6 @@ public final class UiText {
             case CREATE -> out.add(key("minimalbackup.ui.line.created"));
             case RESTORE -> out.add(key(switch (response.code()) {
                 case "armed|EXTERNAL" -> "minimalbackup.ui.line.restore.external";
-                case "armed|IN_PROCESS" -> "minimalbackup.ui.line.restore.in_process";
                 case "armed|LOCAL_RELOAD" -> "minimalbackup.ui.line.restore.local";
                 default -> "minimalbackup.ui.line.restore";
             }, slot));

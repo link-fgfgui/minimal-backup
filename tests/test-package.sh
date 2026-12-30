@@ -29,7 +29,7 @@ for node in sys.argv[1:]:
             floor = ".".join(config["deps"]["fabric_loader"].split(".")[:2])
             check(meta["depends"]["fabricloader"] == ">=" + floor, "wrong Fabric loader floor")
             configs = meta["mixins"]
-            check(configs == [config["mixin_config"], config["mixin_config_extra"]], "wrong mixin list")
+            check(configs == [config["mixin_config"]], "wrong mixin list")
             if "accessWidener" in meta:
                 check(meta["accessWidener"] in names, "missing access widener")
         else:
@@ -38,6 +38,12 @@ for node in sys.argv[1:]:
                 meta = tomllib.loads(archive.read("META-INF/neoforge.mods.toml").decode())
                 configs = [entry["config"] for entry in meta["mixins"]]
                 check(configs == [config["mixin_config"]], "wrong NeoForge mixin list")
+                mod_entry = meta["mods"][0]
+                if mc.startswith("26."):
+                    check("iconFile" in mod_entry and "logoFile" not in mod_entry,
+                          "NeoForge 26.x should use iconFile instead of deprecated logoFile")
+                else:
+                    check("logoFile" in mod_entry, "NeoForge <26.1 should declare logoFile")
             else:
                 manifest = archive.read("META-INF/MANIFEST.MF").decode().splitlines()
                 configs = next(line.split(": ", 1)[1] for line in manifest

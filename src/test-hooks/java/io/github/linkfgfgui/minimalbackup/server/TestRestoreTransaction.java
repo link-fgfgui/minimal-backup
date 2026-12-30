@@ -5,136 +5,74 @@ import io.github.linkfgfgui.minimalbackup.engine.Snapshot;
 import io.github.linkfgfgui.minimalbackup.engine.VaultPaths;
 import io.github.linkfgfgui.minimalbackup.ui.BackupResponse;
 import java.io.IOException;
-import java.nio.channels.FileChannel;
-import java.nio.channels.FileLock;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.contents.TranslatableContents;
 
 /**
- * Fault-injection tests for the P0 restore transaction: mixed-client channel capability routing,
- * post-arm mandatory halt, partial marker rollback, {@link RestoreHold} isolation across failures
- * and overlapping rounds, and {@link RestoreSwap#waitForWorldLockRelease}.
+ * Fault-injection tests for the restore transaction: clean disconnect of all players on dedicated
+ * server external restart, post-arm mandatory halt, pre-arm failure isolation, concurrency guard,
+ * checkpoint retention, and partial marker rollback.
  */
 public final class TestRestoreTransaction {
     private TestRestoreTransaction() {
     }
 
     public static void run(Path gameDir) throws Exception {
-        testMixedClientsNoChannel();
-        testMixedClientsSendThrows();
-        testNoEligiblePlayers();
-        testPostArmFailuresStillHalt();
+        testDedicatedDisconnectsAllPlayers();
+        testDisconnectErrorDoesNotBlockOthersOrHalt();
+        testEmptyDedicatedServerHaltsCleanly();
         testPreArmFailureAndConcurrency(gameDir);
-        testArmPartialFailureRollback(gameDir);
         testCheckpointRetentionAndMarkerReload(gameDir);
-        testRestoreHoldFaultIsolation();
-        testRestoreHoldSessionDelayedClose();
-        testWorldLockWait(gameDir);
+        testArmPartialFailureRollback(gameDir);
     }
 
-    private static void testMixedClientsNoChannel() {
+    private static void testDedicatedDisconnectsAllPlayers() {
         FakeGateway gw = new FakeGateway();
-        FakePlayer p1 = new FakePlayer("p1", true, true);
-        FakePlayer p2 = new FakePlayer("p2", true, false);
-        FakePlayer p3 = new FakePlayer("p3", true, true);
+        FakePlayer p1 = new FakePlayer("p1");
+        FakePlayer p2 = new FakePlayer("p2");
+        FakePlayer p3 = new FakePlayer("p3");
         gw.online.addAll(List.of(p1, p2, p3));
 
         BackupResponse response = BackupService.restore(gw, "S1", true);
-        HookTestSupport.check(response.ok(), "mixed restore should succeed");
-        HookTestSupport.eq(List.of("p1", "p3"), gw.signaled, "only capable players get signal");
-        HookTestSupport.eq(List.of("p1", "p3"), gw.held, "only capable players enter hold");
-        HookTestSupport.eq(List.of("p2"), gw.disconnected, "unsupported player is disconnected");
+        HookTestSupport.check(response.ok(), "dedicated restore should succeed");
+        HookTestSupport.eq("armed|EXTERNAL", response.code(), "dedicated mode is strictly EXTERNAL");
+        HookTestSupport.eq(List.of("p1", "p2", "p3"), gw.disconnected,
+                "all players disconnected cleanly");
         HookTestSupport.eq(RestoreHandoff.RECONNECT_KEY, p2.disconnectKey, "reconnect key set");
         HookTestSupport.contains(p2.disconnectFallback, "Minimal Backup:",
-                "fallback text is readable");
-        HookTestSupport.eq(1, gw.scheduleCalls, "restart scheduled once");
-        HookTestSupport.eq(1, gw.holdCalls, "hold called once");
+                "fallback text is readable for vanilla clients");
+        HookTestSupport.eq(0, gw.localReloadCalls, "dedicated never triggers local reload");
         HookTestSupport.eq(1, gw.haltCalls, "halt called exactly once");
     }
 
-    private static void testMixedClientsSendThrows() {
+    private static void testDisconnectErrorDoesNotBlockOthersOrHalt() {
         FakeGateway gw = new FakeGateway();
-        FakePlayer p1 = new FakePlayer("p1", true, true);
-        FakePlayer p2 = new FakePlayer("p2", true, true);
-        p2.throwOnSignal = new UnsupportedOperationException("simulated unnegotiated channel");
-        FakePlayer p3 = new FakePlayer("p3", true, true);
+        FakePlayer p1 = new FakePlayer("p1");
+        FakePlayer p2 = new FakePlayer("p2");
+        p2.throwOnDisconnect = new IllegalStateException("disconnect boom");
+        FakePlayer p3 = new FakePlayer("p3");
         gw.online.addAll(List.of(p1, p2, p3));
 
         BackupResponse response = BackupService.restore(gw, "S1", true);
-        HookTestSupport.check(response.ok(), "send exception must not abort restore");
-        HookTestSupport.eq(List.of("p1", "p3"), gw.signaled, "third player still gets signal");
-        HookTestSupport.eq(List.of("p1", "p3"), gw.held, "throwing player excluded from hold");
-        HookTestSupport.eq(List.of("p2"), gw.disconnected, "throwing player is disconnected");
-        HookTestSupport.eq(1, gw.scheduleCalls, "restart scheduled once");
+        HookTestSupport.check(response.ok(), "disconnect exception must not abort halt");
+        HookTestSupport.eq(List.of("p1", "p3"), gw.disconnected,
+                "remaining players still disconnected");
         HookTestSupport.eq(1, gw.haltCalls, "halt called exactly once");
+        HookTestSupport.check(BackupService.tryBeginRestoreForTest(), "restore tx lock released");
+        BackupService.endRestoreForTest();
     }
 
-    private static void testNoEligiblePlayers() {
-        // Zero players online.
+    private static void testEmptyDedicatedServerHaltsCleanly() {
         FakeGateway empty = new FakeGateway();
-        HookTestSupport.check(BackupService.restore(empty, "S1", true).ok(), "empty server ok");
-        HookTestSupport.eq(0, empty.holdCalls, "no hold when empty");
-        HookTestSupport.eq(1, empty.scheduleCalls, "restart scheduled when empty");
-        HookTestSupport.eq(1, empty.haltCalls, "halt called when empty");
-
-        // All unsupported.
-        FakeGateway unsupported = new FakeGateway();
-        unsupported.online.add(new FakePlayer("v1", true, false));
-        unsupported.online.add(new FakePlayer("v2", true, false));
-        HookTestSupport.check(BackupService.restore(unsupported, "S1", true).ok(),
-                "all-unsupported server ok");
-        HookTestSupport.eq(0, unsupported.holdCalls, "no hold when none supported");
-        HookTestSupport.eq(List.of("v1", "v2"), unsupported.disconnected,
-                "unsupported players disconnected");
-        HookTestSupport.eq(1, unsupported.scheduleCalls, "restart scheduled");
-        HookTestSupport.eq(1, unsupported.haltCalls, "halt called");
-
-        // All already disconnected before signal.
-        FakeGateway offline = new FakeGateway();
-        offline.online.add(new FakePlayer("d1", false, true));
-        HookTestSupport.check(BackupService.restore(offline, "S1", true).ok(),
-                "disconnected players ok");
-        HookTestSupport.eq(0, offline.holdCalls, "no hold when disconnected");
-        HookTestSupport.eq(0, offline.signaled.size(), "no signal to disconnected");
-        HookTestSupport.eq(1, offline.scheduleCalls, "restart scheduled");
-        HookTestSupport.eq(1, offline.haltCalls, "halt called");
-    }
-
-    private static void testPostArmFailuresStillHalt() {
-        // scheduleRestart() throws after arming.
-        FakeGateway badRestart = new FakeGateway();
-        badRestart.online.add(new FakePlayer("p1", true, true));
-        badRestart.throwOnSchedule = new IllegalStateException("restart boom");
-        BackupResponse restartResp = BackupService.restore(badRestart, "S1", true);
-        HookTestSupport.check(restartResp.ok(), "post-arm restart error still completes halt");
-        HookTestSupport.eq("armed|EXTERNAL", restartResp.code(), "report actual restart outcome");
-        HookTestSupport.contains(restartResp.message(), "manually", "operator recovery guidance");
-        HookTestSupport.eq(1, badRestart.haltCalls, "halt called despite restart error");
-        HookTestSupport.eq(List.of("p1"), badRestart.disconnected,
-                "held player disconnected when restart fails");
-        HookTestSupport.check(RestoreSwap.tryBeginRestore(), "restore tx lock released");
-        RestoreSwap.endRestore();
-
-        // hold() throws after scheduling restart.
-        FakeGateway badHold = new FakeGateway();
-        badHold.online.add(new FakePlayer("p1", true, true));
-        badHold.throwOnHold = new IllegalStateException("hold boom");
-        BackupResponse holdResp = BackupService.restore(badHold, "S1", true);
-        HookTestSupport.check(holdResp.ok(), "post-arm hold error still completes halt");
-        HookTestSupport.eq(1, badHold.closeHoldCalls, "closeHold called after hold failure");
-        HookTestSupport.eq(List.of("p1"), badHold.disconnected,
-                "players disconnected after hold failure");
-        HookTestSupport.eq(1, badHold.haltCalls, "halt called despite hold error");
-        HookTestSupport.check(RestoreSwap.tryBeginRestore(), "restore tx lock released");
-        RestoreSwap.endRestore();
+        BackupResponse response = BackupService.restore(empty, "S1", true);
+        HookTestSupport.check(response.ok(), "empty server ok");
+        HookTestSupport.eq("armed|EXTERNAL", response.code(), "external armed code");
+        HookTestSupport.eq(0, empty.disconnected.size(), "no players to disconnect");
+        HookTestSupport.eq(1, empty.haltCalls, "halt called once");
     }
 
     private static void testPreArmFailureAndConcurrency(Path gameDir) throws Exception {
@@ -145,19 +83,18 @@ public final class TestRestoreTransaction {
         HookTestSupport.check(!failResp.ok(), "pre-arm failure returns fail");
         HookTestSupport.eq(0, preFail.saveCalls, "no flush on validate failure");
         HookTestSupport.eq(0, preFail.prepareCalls, "no arm on validate failure");
-        HookTestSupport.eq(0, preFail.scheduleCalls, "no restart on validate failure");
         HookTestSupport.eq(0, preFail.haltCalls, "no halt on validate failure");
 
-        // Duplicate request rejected while swapping.
-        RestoreSwap.swapping = true;
+        // Duplicate request rejected while another restore transaction is running.
+        HookTestSupport.check(BackupService.tryBeginRestoreForTest(), "acquire tx lock");
         try {
             FakeGateway dup = new FakeGateway();
             BackupResponse dupResp = BackupService.restore(dup, "S1", true);
-            HookTestSupport.check(!dupResp.ok(), "rejected while swapping");
+            HookTestSupport.check(!dupResp.ok(), "rejected while tx active");
             HookTestSupport.eq("restore-in-progress", dupResp.code(), "duplicate code");
             HookTestSupport.eq(0, dup.haltCalls, "no halt for duplicate");
         } finally {
-            RestoreSwap.swapping = false;
+            BackupService.endRestoreForTest();
         }
 
         // Duplicate request rejected while runtime is already restoring.
@@ -269,108 +206,25 @@ public final class TestRestoreTransaction {
         runtime.disarm();
     }
 
-    private static void testRestoreHoldFaultIsolation() throws Exception {
-        RestoreHold.close();
-        try {
-            FakeHoldTarget badBeat = new FakeHoldTarget("bad-beat");
-            badBeat.throwOnBeat = true;
-            FakeHoldTarget goodBeat = new FakeHoldTarget("good-beat");
-            HookTestSupport.check(
-                    RestoreHold.holdTargets(List.of(badBeat, goodBeat), "S1", 25L, 200L),
-                    "holdTargets started");
-            long deadline = System.currentTimeMillis() + 1_000L;
-            while (goodBeat.beats.get() < 3 && System.currentTimeMillis() < deadline) {
-                Thread.sleep(15L);
-            }
-            HookTestSupport.check(goodBeat.beats.get() >= 3,
-                    "scheduler kept beating good target after bad target threw");
-            HookTestSupport.eq(1, badBeat.disconnects.get(), "bad beat target disconnected");
-            HookTestSupport.eq(0, goodBeat.disconnects.get(), "good beat target still held");
-            RestoreHold.close();
-
-            // Ready fault isolation.
-            FakeHoldTarget badReady = new FakeHoldTarget("bad-ready");
-            badReady.throwOnReady = true;
-            FakeHoldTarget goodReady = new FakeHoldTarget("good-ready");
-            HookTestSupport.check(
-                    RestoreHold.holdTargets(List.of(badReady, goodReady), "S2", 200L, 120L),
-                    "holdTargets for ready started");
-            RestoreHold.ready();
-            HookTestSupport.eq(1, badReady.disconnects.get(), "bad ready target disconnected");
-            HookTestSupport.eq(1, goodReady.readies.get(), "good ready target notified");
-            RestoreHold.close();
-        } finally {
-            RestoreHold.close();
-        }
-    }
-
-    private static void testRestoreHoldSessionDelayedClose() throws Exception {
-        RestoreHold.close();
-        try {
-            FakeHoldTarget round1 = new FakeHoldTarget("r1");
-            HookTestSupport.check(
-                    RestoreHold.holdTargets(List.of(round1), "S1", 200L, 120L),
-                    "round 1 hold started");
-            RestoreHold.ready();
-
-            // Start round 2 immediately while round 1's delayed close thread is sleeping.
-            FakeHoldTarget round2 = new FakeHoldTarget("r2");
-            HookTestSupport.check(
-                    RestoreHold.holdTargets(List.of(round2), "S2", 200L, 500L),
-                    "round 2 hold started");
-            Thread.sleep(260L);
-            HookTestSupport.eq(1, round1.disconnects.get(), "round 1 target closed");
-            HookTestSupport.eq(0, round2.disconnects.get(),
-                    "round 1 delayed close must not close round 2 target");
-            HookTestSupport.check(RestoreHold.holding(), "round 2 remains active");
-        } finally {
-            RestoreHold.close();
-        }
-    }
-
-    private static void testWorldLockWait(Path gameDir) throws Exception {
-        Path world = HookTestSupport.world(gameDir, "LockWaitWorld");
-        Path lockFile = world.resolve("session.lock");
-        try (FileChannel ch = FileChannel.open(lockFile,
-                StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             FileLock lock = ch.tryLock()) {
-            HookTestSupport.check(lock != null, "acquired test session lock");
-            HookTestSupport.check(!RestoreSwap.waitForWorldLockRelease(world, 120L),
-                    "wait must report busy while lock is held");
-        }
-        HookTestSupport.check(RestoreSwap.waitForWorldLockRelease(world, 500L),
-                "wait must succeed once lock is released");
-    }
-
     private static final class FakePlayer {
         final String name;
-        final boolean connected;
-        final boolean supported;
-        RuntimeException throwOnSignal;
+        RuntimeException throwOnDisconnect;
         String disconnectKey = "";
         String disconnectFallback = "";
 
-        FakePlayer(String name, boolean connected, boolean supported) {
+        FakePlayer(String name) {
             this.name = name;
-            this.connected = connected;
-            this.supported = supported;
         }
     }
 
     private static final class FakeGateway implements BackupService.RestoreGateway<FakePlayer> {
         final List<FakePlayer> online = new ArrayList<>();
-        final List<String> signaled = new ArrayList<>();
-        final List<String> held = new ArrayList<>();
         final List<String> disconnected = new ArrayList<>();
         boolean restoreActive;
         IOException failValidate;
-        RuntimeException throwOnSchedule;
-        RuntimeException throwOnHold;
         int saveCalls;
         int prepareCalls;
-        int scheduleCalls;
-        int holdCalls;
-        int closeHoldCalls;
+        int localReloadCalls;
         int haltCalls;
 
         @Override
@@ -381,16 +235,6 @@ public final class TestRestoreTransaction {
         @Override
         public boolean isSingleplayerOwner(FakePlayer player) {
             return false;
-        }
-
-        @Override
-        public boolean hasRestarter() {
-            return true;
-        }
-
-        @Override
-        public String preflightInProcessReason() {
-            return null;
         }
 
         @Override
@@ -427,26 +271,15 @@ public final class TestRestoreTransaction {
         }
 
         @Override
-        public boolean isConnected(FakePlayer player) {
-            return player.connected;
-        }
-
-        @Override
-        public boolean supportsHold(FakePlayer player) {
-            return player.supported;
-        }
-
-        @Override
-        public boolean sendSignal(FakePlayer player, String slot) {
-            if (player.throwOnSignal != null) {
-                throw player.throwOnSignal;
-            }
-            signaled.add(player.name);
-            return true;
+        public void notifyLocalReload(String slot) {
+            localReloadCalls++;
         }
 
         @Override
         public void disconnect(FakePlayer player, Component reason) {
+            if (player.throwOnDisconnect != null) {
+                throw player.throwOnDisconnect;
+            }
             if (reason.getContents() instanceof TranslatableContents tc) {
                 player.disconnectKey = tc.getKey();
                 player.disconnectFallback = tc.getFallback() == null ? "" : tc.getFallback();
@@ -455,86 +288,8 @@ public final class TestRestoreTransaction {
         }
 
         @Override
-        public boolean scheduleRestart() {
-            scheduleCalls++;
-            if (throwOnSchedule != null) {
-                throw throwOnSchedule;
-            }
-            return true;
-        }
-
-        @Override
-        public boolean hold(List<FakePlayer> players, String slot) {
-            holdCalls++;
-            if (throwOnHold != null) {
-                throw throwOnHold;
-            }
-            for (FakePlayer player : players) {
-                held.add(player.name);
-            }
-            return true;
-        }
-
-        @Override
-        public void closeHold() {
-            closeHoldCalls++;
-        }
-
-        @Override
         public void haltServer() {
             haltCalls++;
-        }
-    }
-
-    static final class FakeHoldTarget implements RestoreHold.HoldTarget {
-        final String name;
-        final AtomicBoolean connected = new AtomicBoolean(true);
-        final AtomicInteger beats = new AtomicInteger();
-        final AtomicInteger readies = new AtomicInteger();
-        final AtomicInteger disconnects = new AtomicInteger();
-        final CopyOnWriteArrayList<String> events = new CopyOnWriteArrayList<>();
-        boolean throwOnBeat;
-        boolean throwOnReady;
-
-        FakeHoldTarget(String name) {
-            this.name = name;
-        }
-
-        @Override
-        public String label() {
-            return name;
-        }
-
-        @Override
-        public boolean isConnected() {
-            return connected.get();
-        }
-
-        @Override
-        public void takeOver() {
-            events.add("takeOver");
-        }
-
-        @Override
-        public void sendHeartbeat() {
-            if (throwOnBeat) {
-                throw new RuntimeException("heartbeat boom");
-            }
-            beats.incrementAndGet();
-        }
-
-        @Override
-        public void sendReady(String slot) {
-            if (throwOnReady) {
-                throw new RuntimeException("ready boom");
-            }
-            readies.incrementAndGet();
-        }
-
-        @Override
-        public void disconnect(Component reason) {
-            connected.set(false);
-            disconnects.incrementAndGet();
         }
     }
 }

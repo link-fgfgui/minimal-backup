@@ -1,17 +1,12 @@
 package io.github.linkfgfgui.minimalbackup;
 
-import io.github.linkfgfgui.minimalbackup.engine.Log;
-import io.github.linkfgfgui.minimalbackup.server.BackupCommand;
 import io.github.linkfgfgui.minimalbackup.config.ConfigHolder;
 import io.github.linkfgfgui.minimalbackup.config.ForgeConfig;
-import io.github.linkfgfgui.minimalbackup.mixin.ServerGamePacketListenerAccess;
+import io.github.linkfgfgui.minimalbackup.engine.Log;
 import io.github.linkfgfgui.minimalbackup.network.ForgeNetwork;
+import io.github.linkfgfgui.minimalbackup.server.BackupCommand;
 import io.github.linkfgfgui.minimalbackup.server.BackupRuntime;
-import io.github.linkfgfgui.minimalbackup.server.RestoreHandoff;
-import io.github.linkfgfgui.minimalbackup.server.RestoreHold;
-import io.github.linkfgfgui.minimalbackup.server.ServerRestartCoordinator;
 import java.io.IOException;
-import net.minecraft.network.protocol.game.ClientboundKeepAlivePacket;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.RegisterCommandsEvent;
@@ -45,13 +40,6 @@ public final class MinimalBackupForge {
         MinecraftForge.EVENT_BUS.addListener(this::onServerStopped);
         MinecraftForge.EVENT_BUS.addListener(this::onServerTick);
         MinecraftForge.EVENT_BUS.addListener(this::onRegisterCommands);
-        RestoreHandoff.restarter = ForgeRestart::schedule;
-        RestoreHold.connectionGetter = player ->
-                ((ServerGamePacketListenerAccess) player.connection).minimalbackup$connection();
-        RestoreHold.listenerSetter = (connection, listener) -> connection.setListener(listener);
-        RestoreHold.heartbeatSender = connection ->
-                connection.send(new ClientboundKeepAlivePacket(System.nanoTime()));
-        RestoreHold.readyPlayerSender = ForgeNetwork::sendReady;
     }
 
     private void onServerStarting(ServerStartingEvent event) {
@@ -70,15 +58,11 @@ public final class MinimalBackupForge {
         }
         if (!runtime.completeRestore(event.getServer())) {
             Log.LOGGER.error("restore failed the integrity gate; stopping to keep the old world");
-            RestoreHold.close();
-            ServerRestartCoordinator.onServerStarted(event.getServer());
             event.getServer().halt(false);
             return;
         }
         runtime.maybeFullBaseline(event.getServer());
         Log.LOGGER.info("backup runtime ready: {}", runtime.statusText());
-        ServerRestartCoordinator.onServerStarted(event.getServer());
-        RestoreHold.ready();
     }
 
     private void onServerTick(TickEvent.ServerTickEvent event) {
@@ -99,7 +83,6 @@ public final class MinimalBackupForge {
     }
 
     private void onServerStopped(ServerStoppedEvent event) {
-        ServerRestartCoordinator.onServerStopped(event.getServer());
         BackupRuntime runtime = BackupRuntime.get();
         if (runtime != null) {
             runtime.onServerStopped();

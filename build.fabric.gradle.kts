@@ -31,23 +31,17 @@ repositories {
 
 
 dependencies {
-    fun fapi(vararg modules: String) {
-        for (it in modules) modImplementation(fabricApi.module(it, sc.properties["deps.fabric_api"]))
-    }
-
     minecraft("com.mojang:minecraft:${sc.current.version}")
     loomx.applyMojangMappings()
 
     modImplementation("net.fabricmc:fabric-loader:${property("deps.fabric_loader")}")
-    fapi(
-        "fabric-lifecycle-events-v1",
-        "fabric-resource-loader-v0",
-        "fabric-command-api-v2",
-        "fabric-networking-api-v1"
-    )
+    modImplementation("net.fabricmc.fabric-api:fabric-api:${sc.properties.get<String>("deps.fabric_api")}")
 
-    // Configuration library shared with the Forge/NeoForge nodes.
-    modImplementation("fuzs.forgeconfigapiport:forgeconfigapiport-fabric:${sc.properties.get<String>("deps.fcap")}")
+    // Configuration library shared with the Forge/NeoForge nodes. Exclude its transitive older
+    // aggregate fabric-api so compile and runtime resolve to the declared deps.fabric_api version.
+    modImplementation("fuzs.forgeconfigapiport:forgeconfigapiport-fabric:${sc.properties.get<String>("deps.fcap")}") {
+        exclude(group = "net.fabricmc.fabric-api")
+    }
 
     // Pure Java storage engine dependency: on the classpath in dev, jar-in-jar in production.
     implementation("com.github.luben:zstd-jni:${property("deps.zstd")}")
@@ -134,7 +128,6 @@ tasks {
             register("description", sc.properties["mod.description"])
             register("fcap", sc.properties["deps.fcap"])
             register("mixin_config", sc.properties["mixin_config"])
-            register("mixin_config_extra", sc.properties["mixin_config_extra"])
             register("uilib_range", sc.properties["mod.uilib_range"])
         }
 
@@ -142,7 +135,7 @@ tasks {
 
         val mixinJava = "JAVA_${requiredJava.majorVersion}"
         filesMatching("*.mixins.json") {
-            if (name != props["mixin_config"] && name != props["mixin_config_extra"]) exclude()
+            if (name != props["mixin_config"]) exclude()
             else expand("java" to mixinJava, "refmap" to "")
         }
         exclude("META-INF/neoforge.mods.toml", "META-INF/mods.toml")

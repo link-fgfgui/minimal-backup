@@ -1,17 +1,13 @@
 package io.github.linkfgfgui.minimalbackup.network;
 
-import io.github.linkfgfgui.minimalbackup.mixin.ServerCommonPacketListenerAccess;
 import io.github.linkfgfgui.minimalbackup.server.BackupService;
-import io.github.linkfgfgui.minimalbackup.server.RestoreHandoff;
 import io.github.linkfgfgui.minimalbackup.server.UiBridge;
 import io.github.linkfgfgui.minimalbackup.ui.BackupRequest;
 import io.github.linkfgfgui.minimalbackup.ui.BackupResponse;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
-import net.minecraft.network.Connection;
 import net.minecraft.network.chat.Component;
-import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 
 /**
@@ -28,10 +24,6 @@ public final class FabricNetwork {
                 BackupRequestPayload.STREAM_CODEC);
         PayloadTypeRegistry.playS2C().register(BackupResponsePayload.TYPE,
                 BackupResponsePayload.STREAM_CODEC);
-        PayloadTypeRegistry.playS2C().register(RestoreSignalPayload.TYPE,
-                RestoreSignalPayload.STREAM_CODEC);
-        PayloadTypeRegistry.playS2C().register(RestoreReadyPayload.TYPE,
-                RestoreReadyPayload.STREAM_CODEC);
         ServerPlayNetworking.registerGlobalReceiver(BackupRequestPayload.TYPE,
                 (payload, context) -> context.server().execute(() -> {
                     ServerPlayer player = context.player();
@@ -48,28 +40,6 @@ public final class FabricNetwork {
                                     player.getUUID().toString());
                     ServerPlayNetworking.send(player, new BackupResponsePayload(response));
                 }));
-        RestoreHandoff.handoff = new RestoreHandoff.Handoff() {
-            @Override
-            public boolean supportsHold(MinecraftServer server, ServerPlayer player) {
-                if (player == null || player.connection == null) {
-                    return false;
-                }
-                Connection conn = ((ServerCommonPacketListenerAccess) player.connection)
-                        .minimalbackup$connection();
-                return conn != null && conn.isConnected()
-                        && ServerPlayNetworking.canSend(player, RestoreSignalPayload.TYPE)
-                        && ServerPlayNetworking.canSend(player, RestoreReadyPayload.TYPE);
-            }
-
-            @Override
-            public boolean sendSignal(MinecraftServer server, ServerPlayer player, String slot) {
-                if (!supportsHold(server, player)) {
-                    return false;
-                }
-                ServerPlayNetworking.send(player, new RestoreSignalPayload(slot));
-                return true;
-            }
-        };
     }
 
     /** Client side: S2C receivers. */
@@ -77,12 +47,6 @@ public final class FabricNetwork {
         ClientPlayNetworking.registerGlobalReceiver(BackupResponsePayload.TYPE,
                 (payload, context) -> context.client().execute(
                         () -> UiBridge.acceptResponse(payload.response())));
-        ClientPlayNetworking.registerGlobalReceiver(RestoreSignalPayload.TYPE,
-                (payload, context) -> context.client().execute(
-                        () -> UiBridge.acceptRestoreSignal(payload.slot())));
-        ClientPlayNetworking.registerGlobalReceiver(RestoreReadyPayload.TYPE,
-                (payload, context) -> context.client().execute(
-                        () -> UiBridge.acceptRestoreReady(payload.slot())));
     }
 
     /** Send one service request to the server. */

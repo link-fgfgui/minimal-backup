@@ -19,8 +19,7 @@
     ]
   },
   "mixins": [
-    "${mixin_config}",
-    "${mixin_config_extra}"
+    "${mixin_config}"
   ],
   "depends": {
     "fabricloader": ">=${loader}",

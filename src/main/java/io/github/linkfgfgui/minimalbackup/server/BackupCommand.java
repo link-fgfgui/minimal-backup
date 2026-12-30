@@ -137,8 +137,7 @@ public final class BackupCommand {
             runtime.refreshConfig();
             source.sendSuccess(() -> Component.literal("Reloaded server config: enabled="
                     + ConfigHolder.values().bool("backup.enabled")
-                    + " captureOnRead=" + ConfigHolder.values().bool("backup.captureOnRead")
-                    + " restartMode=" + ConfigHolder.values().restartMode()), false);
+                    + " captureOnRead=" + ConfigHolder.values().bool("backup.captureOnRead")), false);
             return 1;
         } catch (IOException | RuntimeException e) {
             source.sendFailure(Component.literal("Reload failed: " + e.getMessage()));

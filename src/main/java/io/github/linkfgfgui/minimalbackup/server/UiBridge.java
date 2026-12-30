@@ -11,10 +11,8 @@ public final class UiBridge {
     public static volatile Consumer<BackupRequest> requestSender;
     /** Client entry: receives a response and shows it on the open screen. */
     public static volatile Consumer<BackupResponse> responseConsumer;
-    /** Client entry: the server armed a restore and is holding the connection. */
-    public static volatile Consumer<String> restoreSignal;
-    /** Client entry: the replacement server is up and the client should reconnect. */
-    public static volatile Consumer<String> restoreReady;
+    /** Client entry (singleplayer/LAN host): arm local world reload after the integrated server stops. */
+    public static volatile Consumer<String> localReload;
 
     private UiBridge() {
     }
@@ -37,15 +35,8 @@ public final class UiBridge {
         }
     }
 
-    public static void acceptRestoreSignal(String slot) {
-        Consumer<String> current = restoreSignal;
-        if (current != null) {
-            current.accept(slot);
-        }
-    }
-
-    public static void acceptRestoreReady(String slot) {
-        Consumer<String> current = restoreReady;
+    public static void acceptLocalReload(String slot) {
+        Consumer<String> current = localReload;
         if (current != null) {
             current.accept(slot);
         }
