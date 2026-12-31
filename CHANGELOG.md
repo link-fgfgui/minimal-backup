@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2027-01-01
+
+### Fixed
+
+- Stripped stale `META-INF/*.SF|RSA|DSA|EC` signature entries when running hook tests against
+  binary-patched Forge artifacts in CI, fixing the `SecurityException` on `1.20.1-forge` that
+  blocked the `v0.2.0` release workflow.
+
 ## [0.2.0] - 2027-01-01
 
 ### Added

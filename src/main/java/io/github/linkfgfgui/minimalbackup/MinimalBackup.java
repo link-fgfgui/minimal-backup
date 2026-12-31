@@ -16,7 +16,7 @@ import org.apache.logging.log4j.Logger;
  */
 public final class MinimalBackup {
     public static final String MOD_ID = "minimalbackup";
-    public static final String VERSION = /*$ mod_version*/ "0.2.0";
+    public static final String VERSION = /*$ mod_version*/ "0.2.1";
     public static final String MINECRAFT = /*$ minecraft*/ "1.21.1";
 
     private static Path gameDir;
