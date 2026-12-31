@@ -1,7 +1,16 @@
 package io.github.linkfgfgui.minimalbackup.server;
 
+//? if >=26.4 {
+/*import static net.minecraft.commands.arguments.StringArgument.getString;
+import static net.minecraft.commands.arguments.StringArgument.greedyString;
+import static net.minecraft.commands.arguments.StringArgument.word;
+*///?} else {
+import static com.mojang.brigadier.arguments.StringArgumentType.getString;
+import static com.mojang.brigadier.arguments.StringArgumentType.greedyString;
+import static com.mojang.brigadier.arguments.StringArgumentType.word;
+//?}
+
 import com.mojang.brigadier.CommandDispatcher;
-import com.mojang.brigadier.arguments.StringArgumentType;
 import io.github.linkfgfgui.minimalbackup.config.ConfigHolder;
 import io.github.linkfgfgui.minimalbackup.ui.BackupRequest;
 import io.github.linkfgfgui.minimalbackup.ui.BackupResponse;
@@ -23,12 +32,16 @@ public final class BackupCommand {
             return;
         }
         dispatcher.register(Commands.literal("backup")
+                //? if >=26.4 {
+                /*.requires(Commands.hasPermission(net.minecraft.commands.CommandPermissionLevels.LEVEL_GAMEMASTERS))
+                *///?} else {
                 .requires(PermissionsCompat::canManage)
+                //?}
                 .then(Commands.literal("create")
                         .executes(context -> create(context.getSource(), ""))
-                        .then(Commands.argument("name", StringArgumentType.greedyString())
+                        .then(Commands.argument("name", greedyString())
                                 .executes(context -> create(context.getSource(),
-                                        StringArgumentType.getString(context, "name")))))
+                                        getString(context, "name")))))
                 .then(Commands.literal("list")
                         .executes(context -> list(context.getSource())))
                 .then(Commands.literal("status")
@@ -39,35 +52,35 @@ public final class BackupCommand {
                 .then(Commands.literal("ui")
                         .executes(context -> ui(context.getSource())))
                 .then(Commands.literal("restore")
-                        .then(Commands.argument("slot", StringArgumentType.word())
+                        .then(Commands.argument("slot", word())
                                 .executes(context -> run(context.getSource(), new BackupRequest(
                                         BackupRequest.Action.RESTORE,
-                                        StringArgumentType.getString(context, "slot"), "", false)))
+                                        getString(context, "slot"), "", false)))
                                 .then(Commands.literal("confirm")
                                         .executes(context -> run(context.getSource(),
                                                 new BackupRequest(BackupRequest.Action.RESTORE,
-                                                        StringArgumentType.getString(context, "slot"),
+                                                        getString(context, "slot"),
                                                         "", true))))))
                 .then(Commands.literal("disarm")
                         .executes(context -> run(context.getSource(),
                                 BackupRequest.of(BackupRequest.Action.DISARM))))
                 .then(Commands.literal("verify")
-                        .then(Commands.argument("slot", StringArgumentType.word())
+                        .then(Commands.argument("slot", word())
                                 .executes(context -> run(context.getSource(), new BackupRequest(
                                         BackupRequest.Action.VERIFY,
-                                        StringArgumentType.getString(context, "slot"), "", false)))))
+                                        getString(context, "slot"), "", false)))))
                 .then(Commands.literal("delete")
-                        .then(Commands.argument("slot", StringArgumentType.word())
+                        .then(Commands.argument("slot", word())
                                 .executes(context -> run(context.getSource(), new BackupRequest(
                                         BackupRequest.Action.DELETE,
-                                        StringArgumentType.getString(context, "slot"), "", false)))))
+                                        getString(context, "slot"), "", false)))))
                 .then(Commands.literal("rename")
-                        .then(Commands.argument("slot", StringArgumentType.word())
-                                .then(Commands.argument("name", StringArgumentType.greedyString())
+                        .then(Commands.argument("slot", word())
+                                .then(Commands.argument("name", greedyString())
                                         .executes(context -> run(context.getSource(),
                                                 new BackupRequest(BackupRequest.Action.RENAME,
-                                                        StringArgumentType.getString(context, "slot"),
-                                                        StringArgumentType.getString(context, "name"),
+                                                        getString(context, "slot"),
+                                                        getString(context, "name"),
                                                         false))))))
                 .then(Commands.literal("gc")
                         .executes(context -> run(context.getSource(),

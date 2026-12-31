@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source tests/nodes.sh
+if [[ -v MB_RELEASE_TAG ]]; then select_release_nodes "$MB_RELEASE_TAG"; fi
 python3 - "${NODES[@]}" <<'PY'
 import json
 from pathlib import Path

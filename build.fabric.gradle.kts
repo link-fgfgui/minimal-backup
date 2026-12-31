@@ -99,6 +99,9 @@ loom {
     }
 }
 
+// Loader-independent adapters shared by both nodes of the same Minecraft version.
+sourceSets.main { java.srcDir(rootProject.file("src/${sc.current.version}/java")) }
+
 java {
     withSourcesJar()
     targetCompatibility = requiredJava

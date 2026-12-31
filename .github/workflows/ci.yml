@@ -27,6 +27,8 @@ jobs:
         run: ./build.sh
       - name: Config / command parity
         run: ./tests/test-config-parity.sh
+      - name: Release target checks
+        run: ./tests/test-release.sh
 
   build:
     name: Build all nodes

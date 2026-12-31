@@ -16,6 +16,7 @@ if [ -z "$MC_JAR" ]; then
     # Each ModDev artifact supplies the named classes for one Minecraft version.
     cd "$ROOT"
     source tests/nodes.sh
+    if [[ -v MB_RELEASE_TAG ]]; then select_release_nodes "$MB_RELEASE_TAG"; fi
     tested=0
     for node in "${NODES[@]}"; do
         loader="${node##*-}"

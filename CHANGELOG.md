@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1+mc26.4] - 2027-01-01
+
+### Added
+
+- Minecraft 26.4 support for Fabric and NeoForge, including the optional UILib 23.2.0 time tree.
+  Fabric requires ForgeConfigAPIPort 26.4.4 or newer. Both loaders use `minimalbackup-local.toml`
+  for server settings on 26.4.
+
 ## [0.2.1] - 2027-01-01
 
 ### Fixed

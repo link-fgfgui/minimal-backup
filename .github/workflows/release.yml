@@ -1,7 +1,6 @@
 name: Release
 
-# Publishing a tag (v0.1.0) builds all eight Stonecutter nodes and uploads them to CurseForge.
-# The tag must match v<mod.version> from stonecutter.properties.toml.
+# v<mod.version> publishes all nodes. v<mod.version>+mc<target> publishes one MC port.
 #
 # Repository settings required:
 #   secret   CURSEFORGE_TOKEN       CurseForge upload token (project -> Settings -> API tokens)
@@ -14,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing tag to publish (for example v0.1.0)'
+        description: 'Existing release tag (v0.2.1 or v0.2.1+mc26.4)'
         required: true
 
 permissions:
@@ -26,13 +25,39 @@ concurrency:
 
 jobs:
   publish:
+    if: github.event_name == 'workflow_dispatch' || github.event.created
     name: Publish to CurseForge
     runs-on: ubuntu-latest
+    env:
+      MB_RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
+
+      - name: Validate tag and select release targets
+        id: targets
+        run: |
+          source tests/nodes.sh
+          read -r id version < <(python3 -c 'import tomllib; m=tomllib.load(open("stonecutter.properties.toml", "rb"))["mod"]; print(m["id"], m["version"])')
+          # Older full-release tags predate the selector and the publisher's --tag option.
+          if [[ $MB_RELEASE_TAG != "v$version" ]]; then
+            select_release_nodes "$MB_RELEASE_TAG"
+          fi
+          printf 'Release target: %s\n' "${NODES[@]}"
+          {
+            echo 'tasks<<EOF'
+            printf ':%s:buildAndCollect\n' "${NODES[@]}"
+            echo EOF
+            echo 'jars<<EOF'
+            for node in "${NODES[@]}"; do
+              base="build/libs/$version/$id-${node##*-}-$version+${node%-*}"
+              echo "$base.jar"
+              echo "$base-sources.jar"
+            done
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -51,16 +76,6 @@ jobs:
           restore-keys: |
             gradle-${{ runner.os }}-
 
-      - name: Check tag matches mod.version
-        env:
-          TAG: ${{ inputs.tag || github.ref_name }}
-        run: |
-          version=$(sed -n 's/^mod\.version[[:space:]]*=[[:space:]]*"\(.*\)"/\1/p' stonecutter.properties.toml)
-          if [ "v$version" != "$TAG" ]; then
-            echo "::error::tag '$TAG' does not match mod.version '$version' (expected v$version)"
-            exit 1
-          fi
-
       - name: Resolve zstd-jni
         run: |
           mkdir -p .ci
@@ -73,8 +88,12 @@ jobs:
           ZSTD_JAR: ${{ github.workspace }}/.ci/zstd-jni.jar
         run: ./build.sh
 
-      - name: Build all Stonecutter nodes
-        run: ./gradlew buildAndCollect --console=plain
+      - name: Build selected Stonecutter nodes
+        env:
+          TASKS: ${{ steps.targets.outputs.tasks }}
+        run: |
+          mapfile -t tasks <<< "$TASKS"
+          ./gradlew "${tasks[@]}" --console=plain
 
       - name: Hook tests
         run: ./tests/test-hooks.sh
@@ -86,7 +105,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: minimal-backup-release
-          path: build/libs/**/*.jar
+          path: ${{ steps.targets.outputs.jars }}
           if-no-files-found: error
 
       - name: Publish to CurseForge

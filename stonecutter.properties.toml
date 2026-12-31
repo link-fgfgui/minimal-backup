@@ -102,3 +102,24 @@ deps.neo_version_range = "[26.3,)"
 mixin_config = "minimalbackup.263.mixins.json"
 deps.uilib = "22.1.0"
 mod.uilib_range = "[22.1.0,)"
+
+["26.4"]
+mod.mc_releases = ["26.4"]
+
+[fabric."26.4"]
+loomx.loom_version = "1.19.7"
+mod.mc_compat = ">=26.4 <26.5"
+deps.fabric_loader = "0.20.1"
+deps.fabric_api = "0.169.3+26.4"
+deps.fcap = "26.4.4"
+mixin_config = "minimalbackup.263.mixins.json"
+deps.uilib = "CiPPodou"
+mod.uilib_range = ">=23.2.0"
+
+[neoforge."26.4"]
+mod.mc_compat = "[26.4, 26.5)"
+deps.neo_loader = "26.4.0.15-beta"
+deps.neo_version_range = "[26.4,)"
+mixin_config = "minimalbackup.263.mixins.json"
+deps.uilib = "23.2.0"
+mod.uilib_range = "[23.2.0,)"

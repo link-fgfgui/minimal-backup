@@ -11,8 +11,10 @@ fail() {
 }
 
 source tests/nodes.sh
+shopt -s nullglob
 for node in "${NODES[@]}"; do
-    specs=(versions/"$node"/src/main/java/io/github/linkfgfgui/minimalbackup/config/*Config.java)
+    specs=(versions/"$node"/src/main/java/io/github/linkfgfgui/minimalbackup/config/*Config.java
+           src/"${node%-*}"/java/io/github/linkfgfgui/minimalbackup/config/*Config.java)
     [ "${#specs[@]}" -eq 1 ] || fail "expected one config builder for $node"
     spec="${specs[0]}"
     [ -f "$spec" ] || fail "missing spec builder: $spec"

@@ -47,7 +47,7 @@ if grep -RInE 'net\.(minecraft|fabricmc|neoforged|minecraftforge)' \
     exit 1
 fi
 
-echo "[N1] eight-node injection parity"
+echo "[N1] cross-node injection parity"
 "$ROOT/tests/test-node-parity.sh"
 
 echo "build ok"

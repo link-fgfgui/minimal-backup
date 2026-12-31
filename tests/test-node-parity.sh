@@ -27,6 +27,9 @@ check() {
     expected="$3"
     file="$ROOT/versions/$node/$MIXIN_DIR/$mixin.java"
     if [ ! -f "$file" ]; then
+        file="$ROOT/src/${node%-*}/java/${MIXIN_DIR#src/main/java/}/$mixin.java"
+    fi
+    if [ ! -f "$file" ]; then
         file="$ROOT/$MIXIN_DIR/$mixin.java"
     fi
     [ -f "$file" ] || fail "missing $file"
@@ -53,7 +56,7 @@ for node in "${NODES[@]}"; do
     check "$node" PlayerDataStorageMixin "load save"
     check "$node" RegionFileStorageMixin "write read"
     case "$node" in
-        26.3-*)
+        26.3-*|26.4-*)
             check "$node" LevelChunkMixin "setUnsavedListener"
             check "$node" ServerRestoreMixin "saveEverything"
             check "$node" SavedDataStorageMixin "readSavedData readTagFromDisk collectDirtyTagsToSave tryWrite"

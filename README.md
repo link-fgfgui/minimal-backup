@@ -8,6 +8,7 @@ A lightweight Minecraft backup mod that saves **per-chunk/file Zstd deltas** ins
 | **1.21.1** | ✅ | — | ✅ |
 | **1.21.4** | ✅ | — | ✅ |
 | **26.3** | ✅ | — | ✅ |
+| **26.4** | ✅ | — | ✅ |
 
 > *Architecture details can be found in `docs/DESIGN_NOTES.md`.*
 >
@@ -22,7 +23,7 @@ servers.
 * **Delta Storage (Space-First):** Tracks individual chunks and `.dat` files in append-only `.zpack` archives. The first block is a full copy; subsequent blocks are Zstd dictionary deltas. Untouched chunks take zero space.
 * **Sparse NBT Restores:** NBT data is served through read interception, falling through to disk for untouched targets. Configured extra files are restored to disk before the replacement world loads.
 * **Clean Restart Restore:** On dedicated servers, restoring writes a vault-local `restore.marker`, disconnects all players with a clear readable message (safe for vanilla clients), and stops cleanly so your external supervisor or start script restarts the process and loads the snapshot. On single-player / LAN, the integrated server stops cleanly and the local host automatically reloads the world while LAN guests disconnect with a readable message.
-* **Server-Side & Optional UI:** Vanilla clients can join freely. Modded clients can press **`F9`** (or `/backup ui` in single-player) for the visual **Time Tree**; it needs **UILib** (`0.3.6` on 1.20.1, `9.0.0` on 1.21.1, `22.1.0` on 26.3; UILib has no 1.21.4 build, so 1.21.4 is command/chat only). Without it the client shows a chat hint and `/backup` commands still work. Players below permission level 2 get a read-only tree: list and status are available, while create/restore/rename/delete/verify are disabled and the server rejects those requests. A second key binding, **unbound by default**, creates a snapshot immediately using the default timestamp title; bind it in the vanilla controls screen if you want one-key backups.
+* **Server-Side & Optional UI:** Vanilla clients can join freely. Modded clients can press **`F9`** (or `/backup ui` in single-player) for the visual **Time Tree**; it needs **UILib** (`0.3.6` on 1.20.1, `9.0.0` on 1.21.1, `22.1.0` on 26.3, `23.2.0` on 26.4; UILib has no 1.21.4 build, so 1.21.4 is command/chat only). Without it the client shows a chat hint and `/backup` commands still work. Players below permission level 2 get a read-only tree: list and status are available, while create/restore/rename/delete/verify are disabled and the server rejects those requests. A second key binding, **unbound by default**, creates a snapshot immediately using the default timestamp title; bind it in the vanilla controls screen if you want one-key backups.
 
 ## Commands (Requires OP Level 2)
 
@@ -49,7 +50,7 @@ Run `/backup restore <slot>` to preview the restore (including any extra-file im
   * **Legacy vaults** without `vault.owner` can be reused automatically at the default location when the saved `world.state` fingerprint matches, no restore is pending, and the world name is unambiguous. Otherwise the mod refuses to load the vault.
   * To bind a verified legacy vault at the default location, stop the server and back up the world and vault. Check the origin of the snapshots and any pending `restore.marker` first, since it can trigger a restore on the next start. Only after confirming ownership, create `minimalbackup_snapshots/vault.owner` in the vault with one UTF-8 line such as `worldDir=/srv/minecraft/world`, using the world's actual canonical absolute path. Leave existing ownership files intact.
   * *Note:* Deleting a world keeps its backups. Renaming a world folder starts a fresh backup vault.
-* **Configs:** `config/minimalbackup-server.toml` and `config/minimalbackup-client.toml`.
+* **Configs:** `config/minimalbackup-server.toml` (`config/minimalbackup-local.toml` on 26.3 NeoForge and both 26.4 loaders) and `config/minimalbackup-client.toml`.
   * **Triggers:** Auto-backup on world unload (`triggerOnUnload=true`) or timer (`triggerOnInterval` + `intervalMinutes`).
   * **Retention & Compression:** Configure `retentionKeep`, `retentionMaxBytes`, and `zstdLevel`.
   * Enable `fullBaseline` to import untouched worlds. `backup.copyJson` keeps its old name for config compatibility and enables recursive snapshots of ordinary files. `backup.extraFileExtensions` defaults to `["json"]`; add `"snbt"` to include FTB data. `backup.extraFileExcludes` defaults to `["datapacks/**", "serverconfig/**", "generated/**"]`. The exclusion list replaces the whole default list when edited, so keep these three entries when adding another rule. Patterns use `/`; `*` matches within one path segment and `**` matches zero or more segments.
@@ -86,7 +87,7 @@ Run Gradle 9.8.0 on JDK 25. The build selects Java 17, 21 or 25 for each target.
 
 ```bash
 # Build (replace node with 1.20.1-fabric, 1.20.1-forge, 1.21.1-fabric, 1.21.1-neoforge,
-# 1.21.4-fabric, 1.21.4-neoforge, 26.3-fabric, or 26.3-neoforge)
+# 1.21.4-fabric, 1.21.4-neoforge, 26.3-fabric, 26.3-neoforge, 26.4-fabric, or 26.4-neoforge)
 ./gradlew :1.21.1-neoforge:buildAndCollect   # Output: build/libs/<version>/
 
 # Publish to Modrinth / CurseForge (requires MODRINTH_TOKEN / CURSEFORGE_TOKEN)
@@ -94,10 +95,30 @@ Run Gradle 9.8.0 on JDK 25. The build selects Java 17, 21 or 25 for each target.
 ./publish.sh
 ```
 
-Pushing a `v*` tag runs `.github/workflows/release.yml`: it checks that the tag equals
-`v` + `mod.version`, builds all eight nodes, runs the test suites and uploads the jars to
-CurseForge. The workflow reads the `CURSEFORGE_TOKEN` secret and the
-`CURSEFORGE_PROJECT_ID` repository variable.
+### Release tags
+
+Push **one** tag on the commit containing the code to release. The release workflow checks
+`mod.version` in that commit, runs tests and publishes to CurseForge:
+
+| Tag | Example | What gets built and published |
+| --- | --- | --- |
+| `v<mod.version>` | `v0.2.2` | All configured Minecraft versions and loaders |
+| `v<mod.version>+mc<target>` | `v0.2.1+mc26.4` | Only the loaders configured for the exact `26.4` target |
+
+For example, to add 26.4 **after** releasing `v0.2.1`, leave `mod.version` at `0.2.1`.
+Commit the port and workflow changes first. Do not move the original tag.
+
+```bash
+./publish.sh --dry-run --tag v0.2.1+mc26.4  # optional; requires the two collected jars
+git tag v0.2.1+mc26.4
+git push origin refs/tags/v0.2.1+mc26.4
+```
+
+Use the build target from `stonecutter.properties.toml`, not a compatibility alias.
+The tag suffix selects files; it does not change the mod version or jar names. A normal
+push to `main` still runs full CI without publishing. Manual Release runs take an existing
+release tag and repeat its upload, so do not rerun a successful release. The workflow uses
+the `CURSEFORGE_TOKEN` secret and the `CURSEFORGE_PROJECT_ID` repository variable.
 
 ## Codec addons
 
@@ -167,10 +188,10 @@ this repository and are no longer maintained; their measurements are kept only a
 
 ```bash
 ./build.sh                       # engine + node parity: javac -Werror + E0-E15 + H0/H1
-./tests/test-node-parity.sh      # every capture mixin exists on all eight nodes with the same hooks
+./tests/test-node-parity.sh      # every capture mixin exists on all configured nodes with the same hooks
 ./tests/test-package.sh          # packaged jars: Forge refmap, Fabric loader floors, mixin configs
 ./tests/test-hooks.sh            # hook layer against a real Minecraft artifact: H3-H9
-./tests/test-config-parity.sh    # all eight spec builders come from ConfigSchema
+./tests/test-config-parity.sh    # all spec builders come from ConfigSchema
 ```
 
 All test scripts live in `tests/`; see `tests/README.md` for prerequisites.

@@ -2,7 +2,7 @@
 # Uploads the configured node jars to Modrinth and CurseForge.
 #
 #   Gradle buildAndCollect # produces build/libs/<version>/<id>-<loader>-<version>+<mc>.jar
-#   ./publish.sh --dry-run
+#   ./publish.sh --dry-run [--tag v0.2.1+mc26.4]
 #   MODRINTH_TOKEN=... MODRINTH_PROJECT_ID=... ./publish.sh
 #
 # Project ids live in stonecutter.properties.toml (mod.publish_*) so the same metadata drives every
@@ -13,11 +13,13 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 DRY=0
+RELEASE_TAG="${MB_RELEASE_TAG:-}"
 TYPE=release
 CHANGELOG_FILE="CHANGELOG.md"
 while [ $# -gt 0 ]; do
     case "$1" in
         --dry-run) DRY=1 ;;
+        --tag) shift; RELEASE_TAG="${1:?--tag requires a release tag}" ;;
         --type) shift; TYPE="${1:-release}" ;;
         --changelog) shift; CHANGELOG_FILE="${1:-CHANGELOG.md}" ;;
         -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
@@ -180,8 +182,9 @@ JSON
 
 status=0
 source tests/nodes.sh
+if [[ -v MB_RELEASE_TAG || -n $RELEASE_TAG ]]; then select_release_nodes "$RELEASE_TAG"; fi
 for node in "${NODES[@]}"; do
-    mc="${node%%-*}"
+    mc="${node%-*}"
     loader="${node##*-}"
     jar="build/libs/$VERSION/$MOD_ID-$loader-$VERSION+$mc.jar"
     echo "$node"
