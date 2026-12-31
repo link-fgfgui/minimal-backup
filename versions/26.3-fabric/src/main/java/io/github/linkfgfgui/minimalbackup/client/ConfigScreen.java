@@ -41,15 +41,15 @@ public final class ConfigScreen extends Screen {
     public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY,
             float delta) {
         super.extractRenderState(graphics, mouseX, mouseY, delta);
-        graphics.text(this.font, this.title, 12, 16, 0xFFFFFF, false);
+        graphics.text(this.font, this.title, 12, 16, 0xFFFFFFFF, false);
         int y = 40;
         for (String key : BOOLEAN_KEYS) {
-            graphics.text(this.font, label(key), 12, y + 6, 0xC8C8C8, false);
+            graphics.text(this.font, label(key), 12, y + 6, 0xFFC8C8C8, false);
             y += 24;
         }
         graphics.text(this.font,
                 Component.translatable("minimalbackup.config.hint").getString(), 12,
-                this.height - 44, 0x9A9A9A, false);
+                this.height - 44, 0xFF9A9A9A, false);
     }
 
     @Override

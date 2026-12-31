@@ -100,7 +100,7 @@ public final class TimeTreeScreen extends AbstractScreen {
         dialog = null;
         root = new EmptyComponent(0, 0, width, height);
         addComponent(root);
-        root.addComponent(new TextComponent(10, 8, this.title, 0xFFFFFF));
+        root.addComponent(new TextComponent(10, 8, this.title, 0xFFFFFFFF));
         buttonLayer = new EmptyComponent(0, 0, width, height);
         root.addComponent(buttonLayer);
         buttonLayer.addWidget(new ButtonWidget(width - 10 - 60, 6, 60, 18,
@@ -114,7 +114,7 @@ public final class TimeTreeScreen extends AbstractScreen {
         if (snapshots.isEmpty()) {
             treePanel = null;
             root.addComponent(new TextComponent(TREE_X + BORDER_LEFT, TREE_Y + BORDER_TOP + 8,
-                    Component.translatable("minimalbackup.ui.empty"), 0xD8D8D8));
+                    Component.translatable("minimalbackup.ui.empty"), 0xFFD8D8D8));
         } else {
             treePanel = new TreePanel(this, TREE_X + BORDER_LEFT, TREE_Y + BORDER_TOP,
                     innerWidth, innerHeight);
@@ -244,7 +244,7 @@ public final class TimeTreeScreen extends AbstractScreen {
                     : Component.translatable(line.key(), line.args().toArray());
             TextComponent component = new TextComponent(10, 18 + i * 9,
                     Component.literal(fit(text.getString(), maxWidth)),
-                    line.error() ? 0xFF7070 : 0xD8D8D8);
+                    line.error() ? 0xFFFF7070 : 0xFFD8D8D8);
             dynamic.add(component);
             root.addComponent(component);
         }
