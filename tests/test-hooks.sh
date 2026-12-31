@@ -97,7 +97,36 @@ fi
 [ -z "${MODLAUNCHER_JAR:-}" ] || CP_EXTENSIONS="$CP_EXTENSIONS:$MODLAUNCHER_JAR"
 [ -z "${SECUREJAR_JAR:-}" ] || CP_EXTENSIONS="$CP_EXTENSIONS:$SECUREJAR_JAR"
 [ -z "${FORGESPI_JAR:-}" ] || CP_EXTENSIONS="$CP_EXTENSIONS:$FORGESPI_JAR"
-CP="$MC_JAR${CP_EXTENSIONS}:$ZSTD_JAR:$GUAVA_JAR:$FASTUTIL_JAR:$DFU_JAR:$BRIGADIER_JAR:$LOG4J_JAR:$MIXIN_JAR:$ANNOTATIONS_JAR:$AUTHLIB_JAR:$NETTY_CP:$LOGGING_JAR:$SLF4J_JAR:$JOML_JAR:$GSON_JAR:$COMMONS_LANG3_JAR:$COMMONS_IO_JAR"
+
+# In CI (disableRecompilation=true), NeoFormRuntime's binary-patch path injects the signed
+# forge-*-universal.jar and remaps SRG classes without stripping META-INF/*.SF|RSA|DSA|EC.
+# That leaves stale digests alongside signature files, causing JarVerifier to throw
+# SecurityException when loading Forge classes on a plain JVM classpath.
+RUN_MC_JAR="$MC_JAR"
+STRIPPED_MC_JAR="$ROOT/build/hook-mc.jar"
+rm -f "$STRIPPED_MC_JAR"
+if python3 - "$MC_JAR" "$STRIPPED_MC_JAR" <<'PY'
+import os, re, sys, zipfile
+
+src, dst = sys.argv[1], sys.argv[2]
+sig_re = re.compile(r"^META-INF/[^/]+\.(SF|RSA|DSA|EC)$", re.IGNORECASE)
+with zipfile.ZipFile(src, "r") as zin:
+    if not any(sig_re.match(n) for n in zin.namelist()):
+        sys.exit(1)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    seen = set()
+    with zipfile.ZipFile(dst, "w", compression=zipfile.ZIP_STORED) as zout:
+        for info in zin.infolist():
+            if sig_re.match(info.filename) or info.filename in seen:
+                continue
+            seen.add(info.filename)
+            zout.writestr(info.filename, zin.read(info.filename))
+PY
+then
+    RUN_MC_JAR="$STRIPPED_MC_JAR"
+fi
+
+CP="$RUN_MC_JAR${CP_EXTENSIONS}:$ZSTD_JAR:$GUAVA_JAR:$FASTUTIL_JAR:$DFU_JAR:$BRIGADIER_JAR:$LOG4J_JAR:$MIXIN_JAR:$ANNOTATIONS_JAR:$AUTHLIB_JAR:$NETTY_CP:$LOGGING_JAR:$SLF4J_JAR:$JOML_JAR:$GSON_JAR:$COMMONS_LANG3_JAR:$COMMONS_IO_JAR"
 MAIN_OUT="$ROOT/build/hook-classes"
 TEST_OUT="$ROOT/build/hook-test-classes"
 PREP="$ROOT/build/hook-src"
