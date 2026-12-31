@@ -6,28 +6,46 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2027-01-01
+
 ### Added
 
-- Recursive extra-file capture for configured JSON/SNBT-style files. New snapshots use per-slot
-  FULL/OFF manifests and SHA-256-addressed Zstd objects, committed before the timeline index.
-  Legacy JSON snapshots remain readable. The transition config keeps `backup.copyJson` as the
-  off-by-default switch and defaults the extension list to JSON; this does not flip the feature on.
 - 1.21.4 Fabric/NeoForge nodes, using the 1.21.4 `DimensionDataStorage` write hooks. UILib has
   no 1.21.4 build, so this node keeps commands and chat but has no time-tree GUI.
 - 26.3 Fabric/NeoForge nodes, ported to `SavedDataStorage`, `ValueOutput` player data,
   permission sets, the 26.3 render-state GUI API and UILib 22.1.0.
-
-### Fixed
-
-- Full baseline scans now use live region and SavedData folders and the game’s player data path.
-  Failed scans no longer write the completion marker.
-- SavedData snapshots preserve namespaces and remain readable after the disk file is removed.
-  The restore path applies the game’s data version upgrades.
+- Recursive extra-file archiving (`backup.copyJson`, off by default) with configurable
+  `backup.extraFileExtensions` (defaults to JSON) and `backup.extraFileExcludes`
+  (`datapacks/**`, `serverconfig/**`, `generated/**`). New snapshots store per-slot
+  FULL/OFF manifests and SHA-256 content-addressed Zstd objects committed before the timeline
+  index, while keeping legacy JSON snapshots readable.
+- Config migration (`ConfigMigration`), persistent multi-file restore transaction journal
+  (`extra/restore.tx` with SHA-256 integrity check, idempotent startup resume before world load,
+  and GC protection), and incremental change tracking (`ExtraFileTracker` with `WatchService` +
+  nanosecond stat cache).
 
 ### Changed
 
+- **Dedicated Server Restore:** Simplified dedicated servers to always use external restart via
+  vault-local `restore.marker` (clean player disconnect with localized/fallback message + normal
+  shutdown; automatic restart depends on your external supervisor or start script). Removed
+  dedicated-server same-JVM replacement, connection hold heartbeat, client auto-reconnect
+  polling, and `restore.restartMode` (legacy `restore.restartMode` entries in existing TOML
+  files are ignored safely). Singleplayer/LAN local world reload is preserved.
 - Architectury API is no longer declared as a prerequisite; UILib is the only optional client
   dependency (future UILib versions drop Architectury).
+
+### Fixed
+
+- Aligned all four Fabric nodes to their declared `fabric-api` versions by excluding transitive
+  older `fabric-api` artifacts pulled by `ForgeConfigAPIPort`.
+- Switched NeoForge `>=26.1` metadata from deprecated `logoFile` to `iconFile`.
+- Fixed opaque ARGB text colors and bottom hint word-wrapping in the 26.3 `TimeTreeScreen` and
+  `ConfigScreen`.
+- Full baseline scans now use live region and SavedData folders and the game's player data path;
+  failed scans no longer write the completion marker.
+- SavedData snapshots preserve namespaces and remain readable after the disk file is removed;
+  the restore path applies the game's data version upgrades.
 
 ## [0.1.0] - 2026-10-22
 

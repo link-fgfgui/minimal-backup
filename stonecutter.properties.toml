@@ -2,7 +2,7 @@
 mod.id = "minimalbackup"
 mod.name = "Minimal Backup"
 mod.group = "io.github.linkfgfgui"
-mod.version = "0.1.0"
+mod.version = "0.2.0"
 mod.license = "LGPL-3.0-only"
 mod.authors = "linkfgfgui"
 mod.description = "Space-efficient NBT snapshot backups with sparse read-overlay restore."
