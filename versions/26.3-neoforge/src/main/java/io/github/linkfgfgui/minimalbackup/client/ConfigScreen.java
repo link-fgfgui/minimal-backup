@@ -47,9 +47,11 @@ public final class ConfigScreen extends Screen {
             graphics.text(this.font, label(key), 12, y + 6, 0xFFC8C8C8, false);
             y += 24;
         }
-        graphics.text(this.font,
-                Component.translatable("minimalbackup.config.hint").getString(), 12,
-                this.height - 44, 0xFF9A9A9A, false);
+        Component hint = Component.translatable("minimalbackup.config.hint");
+        int maxWidth = Math.max(80, this.width - 24);
+        int hintHeight = this.font.split(hint, maxWidth).size() * this.font.lineHeight;
+        int hintY = Math.max(y + 8, this.height - 34 - hintHeight);
+        graphics.textWithWordWrap(this.font, hint, 12, hintY, maxWidth, 0xFF9A9A9A, false);
     }
 
     @Override
